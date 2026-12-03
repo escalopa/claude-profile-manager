@@ -1,0 +1,136 @@
+:root {
+  --bg: #f6f6f4;
+  --surface: #ffffff;
+  --text: #1d1f23;
+  --muted: #6b6f76;
+  --border: #e2e2de;
+  --chip: #efefec;
+  --accent: #c9643f;
+  --accent-text: #ffffff;
+  --ok: #2f7d4a;
+  --ok-bg: #e3f2e7;
+  --warn: #9a6200;
+  --warn-bg: #fff6e0;
+  --warn-border: #f0d9a0;
+  --err: #c0392b;
+  --err-bg: #fdecea;
+  --err-border: #f3b9b2;
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17191d;
+    --surface: #212328;
+    --text: #e8e8e6;
+    --muted: #9a9ea6;
+    --border: #33363c;
+    --chip: #2b2e34;
+    --ok: #7fd09a;
+    --ok-bg: #1e3626;
+    --warn: #f0c060;
+    --warn-bg: #3a2f14;
+    --warn-border: #5c4a1e;
+    --err-bg: #3d1f1c;
+    --err-border: #6b2f29;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  padding: 5px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+button.danger {
+  color: var(--err);
+}
+
+.modal button.danger,
+.actions > button.danger {
+  background: var(--err);
+  border-color: var(--err);
+  color: white;
+}
+
+input,
+select {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+input[type="checkbox"] {
+  padding: 0;
+}
+
+code,
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Profile colors */
+.c-orange { --c: #e07b39; }
+.c-red { --c: #d64545; }
+.c-yellow { --c: #d9b023; }
+.c-green { --c: #4caf68; }
+.c-teal { --c: #2aa198; }
+.c-blue { --c: #4a7bd0; }
+.c-purple { --c: #8e5cc9; }
+.c-pink { --c: #d65c9b; }
+.c-gray { --c: #8b8f96; }
+.c-default { --c: var(--muted); }

@@ -4,7 +4,7 @@ Run several Claude Desktop instances side by side, one per account, each fully i
 its own sign-in, settings, cache, and data. Works on macOS, Windows, and Linux, with a CLI (`cpm`) and a desktop UI
 over one shared core.
 
-> **Status: in development.** Core and CLI work; the desktop UI is next. See the [plan](docs/PLAN.md).
+> **Status: in development.** Core, CLI and desktop UI work; real-account verification and release packaging are next. See the [plan](docs/PLAN.md).
 
 ## How it works
 
@@ -61,6 +61,25 @@ You only need this once per profile; sessions persist afterwards.
 Claude restarts itself after an update, and that restart forgets which profile it was. `cpm status` shows
 when this happened, and `cpm fix` puts the window back on its profile.
 
+## Desktop app
+
+The desktop app does the same things with buttons: a list of profiles with live running state, **New profile**,
+**Open / Show**, **Sign in** (the same safe flow as `cpm login`), rename, color, show data folder, delete (to the
+trash, or permanently after typing the profile's name), and **Diagnostics** (`cpm doctor`). When an update reopens a
+profile as the default profile, a banner offers **Restore**.
+
+Build it from source (needs Node 20+ and Rust; on Linux also the
+[Tauri system packages](https://v2.tauri.app/start/prerequisites/#linux)):
+
+```bash
+cd apps/desktop
+npm ci
+npx tauri build          # bundle in target/release/bundle/
+npx tauri dev            # or run it in development mode
+```
+
+The CLI and the app share the same files, so you can use both at once.
+
 ### Other settings
 
 ```bash
@@ -79,8 +98,9 @@ cpm create "Client" --copy-mcp-from default             # copy MCP servers once
 ## Development
 
 ```bash
-cargo test --workspace       # unit tests + CLI end-to-end tests with a fake Claude
+cargo test                   # core unit tests + CLI end-to-end tests with a fake Claude
 cargo run -p cpm-cli -- list
+cd apps/desktop && npm ci && npm run check && cargo test -p cpm-desktop   # desktop app
 ```
 
 Unofficial. Not affiliated with Anthropic.

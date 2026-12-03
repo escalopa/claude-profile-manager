@@ -1,0 +1,167 @@
+//! Desktop UI for Claude Profile Manager. Tauri commands delegate to
+//! [`backend::Backend`], which wraps `cpm-core`, the same core as the `cpm` CLI.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod backend;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use backend::{Backend, ProfileRow, SignInResult, StatusView, R};
+use cpm_core::doctor::Check;
+use cpm_core::manager::LaunchOutcome;
+use cpm_core::{Profile, SystemPlatform};
+use tauri::{Manager as _, RunEvent, State};
+
+type B = Arc<Backend<SystemPlatform>>;
+
+/// Runs a core call off the UI thread (some calls wait for Claude to quit).
+async fn blocking<T: Send + 'static>(
+    b: &State<'_, B>,
+    f: impl FnOnce(&Backend<SystemPlatform>) -> R<T> + Send + 'static,
+) -> R<T> {
+    let b = Arc::clone(b);
+    tauri::async_runtime::spawn_blocking(move || f(&b))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_profiles(b: State<'_, B>) -> R<Vec<ProfileRow>> {
+    blocking(&b, |b| b.list()).await
+}
+
+#[tauri::command]
+async fn create_profile(
+    b: State<'_, B>,
+    name: String,
+    slug: Option<String>,
+    color: Option<String>,
+    copy_mcp_from: Option<String>,
+) -> R<Profile> {
+    blocking(&b, move |b| b.create(name, slug, color, copy_mcp_from)).await
+}
+
+#[tauri::command]
+async fn rename_profile(b: State<'_, B>, ident: String, new_name: String) -> R<Profile> {
+    blocking(&b, move |b| b.rename(&ident, &new_name)).await
+}
+
+#[tauri::command]
+async fn set_color(b: State<'_, B>, ident: String, color: Option<String>) -> R<Profile> {
+    blocking(&b, move |b| b.set_color(&ident, color.as_deref())).await
+}
+
+#[tauri::command]
+async fn delete_profile(b: State<'_, B>, ident: String, purge: bool) -> R<Profile> {
+    blocking(&b, move |b| b.delete(&ident, purge)).await
+}
+
+#[tauri::command]
+async fn launch_profile(b: State<'_, B>, ident: String) -> R<LaunchOutcome> {
+    blocking(&b, move |b| b.launch(&ident)).await
+}
+
+#[tauri::command]
+async fn get_status(b: State<'_, B>) -> R<StatusView> {
+    blocking(&b, |b| b.status()).await
+}
+
+#[tauri::command]
+async fn run_doctor(b: State<'_, B>) -> R<Vec<Check>> {
+    blocking(&b, |b| b.doctor()).await
+}
+
+#[tauri::command]
+async fn fix_relaunches(b: State<'_, B>, include_possible: bool) -> R<Vec<String>> {
+    blocking(&b, move |b| b.fix(include_possible)).await
+}
+
+#[tauri::command]
+async fn open_folder(b: State<'_, B>, ident: String) -> R<()> {
+    blocking(&b, move |b| reveal(&b.data_dir(&ident)?)).await
+}
+
+#[tauri::command]
+async fn sign_in_blockers(b: State<'_, B>, ident: String) -> R<Vec<backend::InstanceRow>> {
+    blocking(&b, move |b| b.sign_in_blockers(&ident)).await
+}
+
+#[tauri::command]
+async fn sign_in_begin(b: State<'_, B>, ident: String) -> R<String> {
+    blocking(&b, move |b| b.sign_in_begin(&ident)).await
+}
+
+#[tauri::command]
+async fn sign_in_poll(b: State<'_, B>, slug: String) -> R<Option<String>> {
+    blocking(&b, move |b| b.sign_in_poll(&slug)).await
+}
+
+#[tauri::command]
+async fn sign_in_finish(b: State<'_, B>, slug: String, confirmed: bool) -> R<SignInResult> {
+    blocking(&b, move |b| b.sign_in_finish(&slug, confirmed)).await
+}
+
+#[tauri::command]
+async fn sign_in_cancel(b: State<'_, B>, slug: String) -> R<SignInResult> {
+    blocking(&b, move |b| b.sign_in_cancel(&slug)).await
+}
+
+/// Opens a folder in the OS file manager.
+fn reveal(dir: &Path) -> R<()> {
+    if !dir.exists() {
+        return Err(format!(
+            "{} does not exist yet; launch the profile once",
+            dir.display()
+        ));
+    }
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{program}: {e}"))
+}
+
+fn main() {
+    let manager = match cpm_core::system() {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    };
+    let app = tauri::Builder::default()
+        .manage::<B>(Arc::new(Backend::new(manager)))
+        .invoke_handler(tauri::generate_handler![
+            list_profiles,
+            create_profile,
+            rename_profile,
+            set_color,
+            delete_profile,
+            launch_profile,
+            get_status,
+            run_doctor,
+            fix_relaunches,
+            open_folder,
+            sign_in_blockers,
+            sign_in_begin,
+            sign_in_poll,
+            sign_in_finish,
+            sign_in_cancel,
+        ])
+        .build(tauri::generate_context!())
+        .expect("failed to start the app");
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            handle.state::<B>().cancel_all();
+        }
+    });
+}

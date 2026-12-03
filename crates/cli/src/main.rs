@@ -5,12 +5,12 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use cpm_core::doctor::{self, Level};
 use cpm_core::manager::{Confidence, CreateOptions, LaunchOutcome};
-use cpm_core::process::{Instance, Owner};
+use cpm_core::process::Owner;
 use cpm_core::{Manager, ProfileView, SystemPlatform, Target};
 
 #[derive(Parser)]
@@ -380,7 +380,6 @@ fn login(m: &M, ident: &str, yes: bool, timeout: u64) -> Res {
     let (target, others) = m.sign_in_blockers(ident)?;
     let name = target.display_name().to_string();
 
-    let mut closed: Vec<Instance> = Vec::new();
     if !others.is_empty() {
         println!(
             "The sign-in link is delivered to only one running Claude, so these must close first:"
@@ -392,26 +391,18 @@ fn login(m: &M, ident: &str, yes: bool, timeout: u64) -> Res {
             println!("Cancelled.");
             return Ok(ExitCode::FAILURE);
         }
-        let stuck = m.quit_and_wait(&others, Duration::from_secs(30))?;
-        closed = others
-            .iter()
-            .filter(|i| !stuck.contains(i))
-            .cloned()
-            .collect();
-        if !stuck.is_empty() {
-            reopen(m, &closed);
-            let pids: Vec<String> = stuck.iter().map(|i| i.pid.to_string()).collect();
-            return Err(format!(
-                "these Claude windows did not quit (pid {}); quit them manually and run `cpm login {}` again",
-                pids.join(", "),
+    }
+    let session = m
+        .begin_sign_in(target.slug(), Duration::from_secs(30))
+        .map_err(|e| match e {
+            cpm_core::Error::Running(who, pid) => format!(
+                "Claude window '{who}' (pid {pid}) did not quit; quit it manually and run `cpm login {}` again",
                 target.slug()
             )
-            .into());
-        }
-    }
+            .into(),
+            other => Box::<dyn std::error::Error>::from(other),
+        })?;
 
-    let baseline = m.account_id(&target);
-    m.launch_target(&target)?;
     let interactive = io::stdin().is_terminal();
     println!(
         "Sign in to '{name}' in the Claude window that just opened.{}",
@@ -421,7 +412,6 @@ fn login(m: &M, ident: &str, yes: bool, timeout: u64) -> Res {
             " Waiting…"
         }
     );
-
     let confirmed = Arc::new(AtomicBool::new(false));
     if interactive {
         let flag = confirmed.clone();
@@ -432,63 +422,37 @@ fn login(m: &M, ident: &str, yes: bool, timeout: u64) -> Res {
             }
         });
     }
-    let detected = m.wait_for_sign_in(
-        &target,
-        baseline.as_deref(),
-        Duration::from_secs(timeout),
-        || !confirmed.load(Ordering::SeqCst),
-    );
-
-    let ok = match (&detected, confirmed.load(Ordering::SeqCst)) {
-        (Some(acct), _) => {
-            println!("Signed in (account {}).", short(acct));
-            true
-        }
-        (None, true) => {
-            println!("Marked as signed in (confirmed by you).");
-            true
-        }
-        (None, false) => {
-            eprintln!("Sign-in was not detected within {timeout}s.");
-            false
-        }
-    };
-    if ok {
-        m.mark_signed_in(target.slug())?;
+    let deadline = Instant::now() + Duration::from_secs(timeout);
+    while m.poll_sign_in(&session).is_none()
+        && !confirmed.load(Ordering::SeqCst)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(500));
     }
-    reopen(m, &closed);
 
-    if let Some(acct) = &detected {
-        let twins: Vec<String> = m
-            .list()?
-            .into_iter()
-            .filter(|v| v.slug() != target.slug() && v.account_id.as_deref() == Some(acct))
-            .map(|v| v.target.display_name().to_string())
-            .collect();
-        if !twins.is_empty() {
-            eprintln!(
-                "warning: '{name}' uses the same account as {}. If that's not intended, sign out there.",
-                twins.join(", ")
-            );
-        }
+    let out = m.finish_sign_in(session, confirmed.load(Ordering::SeqCst))?;
+    match (&out.account_id, out.signed_in) {
+        (Some(acct), _) => println!("Signed in (account {}).", short(acct)),
+        (None, true) => println!("Marked as signed in (confirmed by you)."),
+        (None, false) => eprintln!("Sign-in was not detected within {timeout}s."),
     }
-    Ok(if ok {
+    for o in &out.reopened {
+        println!("Reopened {}.", owner_label(m, o));
+    }
+    for (o, e) in &out.reopen_errors {
+        eprintln!("warning: could not reopen {}: {e}", owner_label(m, o));
+    }
+    if !out.same_account_as.is_empty() {
+        eprintln!(
+            "warning: '{name}' uses the same account as {}. If that's not intended, sign out there.",
+            out.same_account_as.join(", ")
+        );
+    }
+    Ok(if out.signed_in {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
-}
-
-fn reopen(m: &M, closed: &[Instance]) {
-    for i in closed {
-        match m.relaunch(i) {
-            Ok(()) => println!("Reopened {}.", owner_label(m, &i.owner)),
-            Err(e) => eprintln!(
-                "warning: could not reopen {}: {e}",
-                owner_label(m, &i.owner)
-            ),
-        }
-    }
 }
 
 fn status(m: &M, json: bool) -> Res {

@@ -553,29 +553,6 @@ impl<P: Platform> Manager<P> {
         account::account_id(&self.data_dir(target))
     }
 
-    /// Polls until the profile's account changes from `baseline` (sign-in
-    /// finished) or `timeout` passes.
-    pub fn wait_for_sign_in(
-        &self,
-        target: &Target,
-        baseline: Option<&str>,
-        timeout: Duration,
-        mut keep_waiting: impl FnMut() -> bool,
-    ) -> Option<String> {
-        let deadline = self.platform.now() + timeout.as_secs();
-        loop {
-            if let Some(id) = self.account_id(target) {
-                if baseline != Some(id.as_str()) {
-                    return Some(id);
-                }
-            }
-            if self.platform.now() >= deadline || !keep_waiting() {
-                return None;
-            }
-            self.platform.sleep(Duration::from_secs(1));
-        }
-    }
-
     pub fn mark_signed_in(&self, ident: &str) -> Result<Option<Profile>> {
         match self.resolve(ident)? {
             Target::Default => Ok(None),
