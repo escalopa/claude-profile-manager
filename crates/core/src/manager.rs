@@ -291,6 +291,16 @@ impl<P: Platform> Manager<P> {
         Ok(profile)
     }
 
+    /// The id `create` would pick for this name right now, for showing it
+    /// while the user types. Empty for a blank name.
+    pub fn suggest_slug(&self, name: &str) -> Result<String> {
+        if name.trim().is_empty() {
+            return Ok(String::new());
+        }
+        let reg = self.registry()?;
+        Ok(self.unique_slug(&reg, slug::slugify(name)))
+    }
+
     /// Picks a slug not used by a profile or an existing folder, so a profile
     /// called "Dev" never lands in another app's `Claude-Dev` folder.
     fn unique_slug(&self, reg: &Registry, base: Option<String>) -> String {

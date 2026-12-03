@@ -124,6 +124,10 @@ impl<P: Platform> Backend<P> {
             .map_err(e)
     }
 
+    pub fn suggest_slug(&self, name: &str) -> R<String> {
+        self.m.suggest_slug(name).map_err(e)
+    }
+
     pub fn rename(&self, ident: &str, new_name: &str) -> R<Profile> {
         self.m.rename(ident, new_name).map_err(e)
     }

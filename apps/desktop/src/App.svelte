@@ -2,9 +2,9 @@
   import { onDestroy, onMount } from "svelte";
   import Modal from "./lib/Modal.svelte";
   import SignIn from "./lib/SignIn.svelte";
+  import ColorPicker from "./lib/ColorPicker.svelte";
   import {
     api,
-    COLORS,
     errText,
     nameOf,
     slugOf,
@@ -37,6 +37,25 @@
   let fPurge = $state(false);
   let fConfirm = $state("");
   let fError = $state("");
+  // The id follows the name until the user edits it; clearing it hands it back.
+  let slugEdited = false;
+  let suggestSeq = 0;
+
+  async function onNameInput() {
+    if (slugEdited) return;
+    const seq = ++suggestSeq;
+    try {
+      const s = await api.suggestSlug(fName);
+      if (seq === suggestSeq && !slugEdited) fSlug = s;
+    } catch {
+      // Leave the field as is; create reports any real problem.
+    }
+  }
+  function onSlugInput() {
+    fSlug = fSlug.toLowerCase().replace(/[\s_]+/g, "-");
+    slugEdited = fSlug !== "";
+    if (!slugEdited) onNameInput();
+  }
 
   let timer: ReturnType<typeof setInterval> | undefined;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -78,6 +97,7 @@
 
   function openCreate() {
     fName = fSlug = fColor = fCopy = fError = "";
+    slugEdited = false;
     dialog = { kind: "create" };
   }
   function openEdit(row: ProfileRow) {
@@ -254,18 +274,18 @@
 {#if dialog?.kind === "create"}
   <Modal title="New profile" onclose={() => (dialog = null)}>
     <form id="create" onsubmit={submitCreate}>
-      <label>Name <input bind:value={fName} placeholder="e.g. Work" required /></label>
       <label
-        >Id <span class="muted">(optional, used in folder names, can't be changed later)</span>
-        <input bind:value={fSlug} placeholder="derived from the name" />
+        >Name
+        <span class="named">
+          <span class="dot c-{fColor || 'default'}" aria-hidden="true"></span>
+          <input bind:value={fName} oninput={onNameInput} placeholder="e.g. Work" required />
+        </span>
       </label>
       <label
-        >Color
-        <select bind:value={fColor}>
-          <option value="">none</option>
-          {#each COLORS as c}<option value={c}>{c}</option>{/each}
-        </select>
+        >Id <span class="muted">(used in folder names, can't be changed later)</span>
+        <input class="mono" bind:value={fSlug} oninput={onSlugInput} placeholder="filled in from the name" />
       </label>
+      <div class="field">Color <ColorPicker bind:value={fColor} /></div>
       <label
         >Copy MCP servers from
         <select bind:value={fCopy}>
@@ -285,14 +305,14 @@
 {:else if dialog?.kind === "edit"}
   <Modal title="Rename / color" onclose={() => (dialog = null)}>
     <form id="edit" onsubmit={submitEdit}>
-      <label>Name <input bind:value={fName} required /></label>
       <label
-        >Color
-        <select bind:value={fColor}>
-          <option value="">none</option>
-          {#each COLORS as c}<option value={c}>{c}</option>{/each}
-        </select>
+        >Name
+        <span class="named">
+          <span class="dot c-{fColor || 'default'}" aria-hidden="true"></span>
+          <input bind:value={fName} required />
+        </span>
       </label>
+      <div class="field">Color <ColorPicker bind:value={fColor} /></div>
       <p class="muted">Renaming keeps the sign-in and data; only the display name changes.</p>
       {#if fError}<p class="warn">{fError}</p>{/if}
     </form>
@@ -388,6 +408,19 @@
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
+  }
+  .named {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .named input {
+    flex: 1;
+  }
+  .field {
+    display: grid;
+    gap: 4px;
+    font-size: 13px;
   }
   .dot {
     width: 12px;
