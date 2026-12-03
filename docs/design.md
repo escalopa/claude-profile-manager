@@ -1,6 +1,6 @@
 # Design: Claude Profile Manager (`cpm`)
 
-Status: **proposal, waiting for approval.** Inputs: [research.md](research.md) and
+Status: **approved 2026-12-03** (decisions recorded in [PLAN.md](PLAN.md)). Inputs: [research.md](research.md) and
 [existing-solutions.md](existing-solutions.md). Design rules F1–F10 come from the failure analysis.
 
 ## 1. Goals and non-goals
