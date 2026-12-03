@@ -80,10 +80,16 @@ npx tauri dev            # or run it in development mode
 
 The CLI and the app share the same files, so you can use both at once.
 
+**Coloured window frames (macOS).** While the app runs, it draws a thin border and a name tag in each profile's
+colour around that profile's Claude windows, so you can tell them apart. Claude itself is not changed. Turn it off
+with the checkbox under the list, or `cpm config set window-frames off`. The Dock icon stays Claude's for every
+profile, because macOS doesn't let another app change it ([why](docs/recolouring.md)).
+
 ### Other settings
 
 ```bash
 cpm config set claude-path "/Applications/Claude.app"   # if auto-detection fails
+cpm config set window-frames off                         # no coloured frames around Claude windows
 cpm color work blue
 cpm create "Client" --copy-mcp-from default             # copy MCP servers once
 ```
@@ -93,6 +99,7 @@ cpm create "Client" --copy-mcp-from default             # copy MCP servers once
 - [Research: how Claude Desktop stores data](docs/research.md)
 - [Existing solutions and why they fail](docs/existing-solutions.md)
 - [Design](docs/design.md) · [Plan](docs/PLAN.md)
+- [Telling profile windows apart by colour](docs/recolouring.md)
 - [macOS test report](docs/test-report-macos.md) · [Manual test checklist (Windows, Linux)](docs/manual-testing.md)
 
 ## Development

@@ -22,16 +22,16 @@ pub enum Error {
     #[error("unknown color '{0}' (choose one of: {colors})", colors = crate::model::COLORS.join(", "))]
     InvalidColor(String),
 
-    #[error("the data folder {0} already exists; pass --adopt to use it as this profile's data, or pick another id")]
+    #[error("the data folder {0} already exists. Pass --adopt to use it as this profile's data, or pick another id")]
     DataDirExists(PathBuf),
 
     #[error("the default profile is your normal Claude install and cannot be {0}")]
     DefaultImmutable(&'static str),
 
-    #[error("profile '{0}' is running (pid {1}); quit it first")]
+    #[error("profile '{0}' is running (pid {1}), quit it first")]
     Running(String, u32),
 
-    #[error("Claude Desktop was not found; install it or set its path with `cpm config set claude-path <path>`")]
+    #[error("Claude Desktop was not found. Install it or set its path with `cpm config set claude-path <path>`")]
     ClaudeNotFound,
 
     #[error("could not launch Claude: {0}")]
@@ -40,8 +40,15 @@ pub enum Error {
     #[error("could not move {path} to the trash: {reason}")]
     Trash { path: PathBuf, reason: String },
 
-    #[error("unsupported config key '{0}' (supported: claude-path)")]
+    #[error("unsupported config key '{0}' (supported: claude-path, window-frames)")]
     UnknownConfigKey(String),
+
+    #[error("invalid value '{value}' for {key} (expected {expected})")]
+    InvalidConfigValue {
+        key: String,
+        value: String,
+        expected: &'static str,
+    },
 
     #[error("could not determine the {0} directory for this OS")]
     NoDir(&'static str),

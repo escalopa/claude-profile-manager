@@ -19,7 +19,7 @@ pub mod slug;
 pub mod store;
 
 pub use error::{Error, Result};
-pub use manager::{CreateOptions, LaunchOutcome, Manager, ProfileView, Status};
+pub use manager::{CreateOptions, FrameTarget, LaunchOutcome, Manager, ProfileView, Status};
 pub use model::{Profile, Target};
 pub use platform::system::SystemPlatform;
 pub use platform::Platform;

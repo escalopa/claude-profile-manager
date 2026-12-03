@@ -65,6 +65,14 @@ pub struct Backend<P: Platform> {
     sessions: Mutex<HashMap<String, SignInSession>>,
 }
 
+/// Settings the desktop app shows.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Settings {
+    pub window_frames: bool,
+    /// Frames are drawn on macOS only for now.
+    pub window_frames_supported: bool,
+}
+
 impl<P: Platform> Backend<P> {
     pub fn new(m: Manager<P>) -> Self {
         Self {
@@ -122,6 +130,25 @@ impl<P: Platform> Backend<P> {
                 },
             )
             .map_err(e)
+    }
+
+    pub fn settings(&self) -> R<Settings> {
+        let cfg = self.m.config().map_err(e)?;
+        Ok(Settings {
+            window_frames: cfg.window_frames(),
+            window_frames_supported: cfg!(target_os = "macos"),
+        })
+    }
+
+    pub fn frame_targets(&self) -> Vec<cpm_core::FrameTarget> {
+        self.m.frame_targets().unwrap_or_default()
+    }
+
+    pub fn set_window_frames(&self, on: bool) -> R<Settings> {
+        self.m
+            .set_config("window-frames", Some(if on { "on" } else { "off" }))
+            .map_err(e)?;
+        self.settings()
     }
 
     pub fn suggest_slug(&self, name: &str) -> R<String> {
@@ -296,6 +323,15 @@ mod tests {
             format!(r#"{{"lastKnownAccountUuid":"{id}"}}"#),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn window_frames_setting() {
+        let b = backend();
+        assert!(b.settings().unwrap().window_frames, "on by default");
+        assert!(!b.set_window_frames(false).unwrap().window_frames);
+        assert!(!b.settings().unwrap().window_frames);
+        assert!(b.set_window_frames(true).unwrap().window_frames);
     }
 
     #[test]

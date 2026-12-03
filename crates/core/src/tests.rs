@@ -474,3 +474,35 @@ fn suggest_slug_matches_create() {
     assert_eq!(m.suggest_slug("my work!").unwrap(), "my-work-2");
     assert_eq!(m.suggest_slug("Работа").unwrap(), "profile");
 }
+
+#[test]
+fn frame_targets_follow_colour_and_setting() {
+    let m = mgr();
+    m.create(
+        "Work",
+        CreateOptions {
+            color: Some("yellow".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    create(&m, "Plain"); // no colour: never framed
+    for p in ["work", "plain", "default"] {
+        m.launch(p).unwrap();
+    }
+    let t = m.frame_targets().unwrap();
+    assert_eq!(t.len(), 1);
+    assert_eq!(
+        (t[0].color.as_str(), t[0].label.as_str()),
+        ("d9b023", "Work")
+    );
+
+    m.set_config("window-frames", Some("off")).unwrap();
+    assert!(m.frame_targets().unwrap().is_empty());
+    m.set_config("window-frames", None).unwrap(); // unset = on
+    assert_eq!(m.frame_targets().unwrap().len(), 1);
+    assert!(matches!(
+        m.set_config("window-frames", Some("maybe")),
+        Err(Error::InvalidConfigValue { .. })
+    ));
+}

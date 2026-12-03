@@ -51,6 +51,11 @@ export interface StatusView {
   suspects: { slug: string; name: string; pid: number; certain: boolean }[];
 }
 
+export interface Settings {
+  window_frames: boolean;
+  window_frames_supported: boolean;
+}
+
 export interface Check {
   level: "ok" | "warn" | "fail";
   title: string;
@@ -75,6 +80,8 @@ export const api = {
   status: () => invoke<StatusView>("get_status"),
   create: (name: string, slug: string, color: string, copyMcpFrom: string) =>
     invoke<Profile>("create_profile", { name, slug, color, copyMcpFrom }),
+  settings: () => invoke<Settings>("get_settings"),
+  setWindowFrames: (on: boolean) => invoke<Settings>("set_window_frames", { on }),
   suggestSlug: (name: string) => invoke<string>("suggest_slug", { name }),
   rename: (ident: string, newName: string) => invoke<Profile>("rename_profile", { ident, newName }),
   setColor: (ident: string, color: string | null) => invoke<Profile>("set_color", { ident, color }),
