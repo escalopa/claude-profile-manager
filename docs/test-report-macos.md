@@ -1,13 +1,13 @@
 # Test report: macOS
 
 Machine: macOS 26 (Darwin 25.6), Apple Silicon, Claude Desktop `7.37095.0` at `/Applications/Claude.app`.
-Date: 2026-12-03. Commit: CLI PR (`feat/cli`).
+Date: 2026-12-03. CLI checks on `feat/cli`; desktop app checks on `feat/ui`.
 
 ## Automated
 
 | Suite | Result |
 |---|---|
-| `cpm-core` unit tests (46, FakePlatform) | pass |
+| `cpm-core` unit tests (50, FakePlatform) | pass |
 | `cpm-cli` end-to-end tests (8, real `cpm` binary + fake Claude processes) | pass, 3 consecutive runs, no leftover processes |
 | clippy `-D warnings`, rustfmt | clean |
 | CI (ubuntu, macos, windows) | green on the core PR; CLI PR pending |
@@ -28,6 +28,17 @@ kept running throughout and its data was not touched.
 | `cpm status` / `list` identify default and profiles correctly; helpers filtered out | ✅ |
 | `cpm delete` refuses while the profile runs | ✅ `profile 'Smoke A' is running (pid …)` |
 | Profile quits cleanly on SIGTERM; `delete --purge` then succeeds | ✅ |
+
+## Desktop app
+
+| Check | Result |
+|---|---|
+| `svelte-check` (0 errors, 0 warnings), Vite build, backend clippy | ✅ |
+| Backend tests (4, FakePlatform): CRUD, labels, sign-in session lifecycle, reopening windows on quit | ✅ |
+| `tauri build --bundles app` produces `Claude Profile Manager.app`; it starts against a throwaway data folder with no errors in its log | ✅ |
+| Built frontend clicked through in a browser with a stand-in backend fed by real `cpm list/status --json`: list, running/not-signed-in states, sign-in flow (confirm → waiting → detected → reopened), create with a duplicate-name error, menu, rename, delete with the permanent-delete guard | ✅ |
+| Bugs found and fixed while clicking through: dialogs opened without keyboard focus; the ⋯ menu stayed open behind dialogs | ✅ fixed |
+| Clicking through the **native** window (real IPC to the Rust backend) | ⏳ not done: the screen-control permission request got no answer. IPC is covered by the backend tests and the argument names were checked against Tauri's camelCase mapping, but a manual pass is on the checklist |
 
 ## Not yet verified on the real app (needs your accounts)
 

@@ -25,6 +25,21 @@ Use two different Claude accounts, called **A** and **B** below.
 | 13 | When a Claude update arrives with profiles open: `cpm status` | Shows `was relaunched by an update` for the affected profile; `cpm fix` restores it |
 | 14 | In Test B, connect an MCP connector that uses OAuth | Callback reaches Test B. If it reaches another window, note it (known risk, see design §4) |
 
+## Desktop app (each platform)
+
+| # | Step | Expected |
+|---|---|---|
+| D1 | Open the app with Claude closed, then with Claude open | The list shows Default plus the profiles; Running state updates within ~3 s |
+| D2 | **New profile** → "UI Test" | It appears with "not signed in" and a **Sign in** button |
+| D3 | **Sign in** on it with another Claude open | Lists the windows to close; **Close them and continue** closes them, opens UI Test, detects sign-in, reopens them |
+| D4 | **Open** on two profiles | Both start; buttons change to **Show**; **Show** brings the window to the front |
+| D5 | ⋯ → **Rename / color** | Name and color change; still signed in after relaunch |
+| D6 | ⋯ → **Show data folder** | File manager opens the profile folder |
+| D7 | ⋯ → **Delete…** while it runs | Button disabled ("Quit it first"); after quitting → **Move to trash** works |
+| D8 | **Diagnostics** | Same checks as `cpm doctor` |
+| D9 | Quit the app during the "Waiting for sign-in" step | The windows it closed are reopened |
+| D10 | Create a profile with `cpm create` while the app is open | Shows up in the app without a restart |
+
 ## macOS
 
 - [ ] Each profile shows as its own Dock icon (all labelled "Claude").

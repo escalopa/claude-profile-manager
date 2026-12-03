@@ -14,6 +14,7 @@ pub mod model;
 pub mod paths;
 pub mod platform;
 pub mod process;
+pub mod signin;
 pub mod slug;
 pub mod store;
 

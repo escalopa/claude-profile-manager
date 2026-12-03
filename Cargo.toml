@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/fake-claude"]
+members = ["crates/core", "crates/cli", "crates/fake-claude", "apps/desktop/src-tauri"]
+default-members = ["crates/core", "crates/cli", "crates/fake-claude"]
 
 [workspace.package]
 version = "0.1.0"

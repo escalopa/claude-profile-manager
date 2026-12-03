@@ -1,0 +1,379 @@
+//! UI-facing operations: thin wrappers over `cpm-core` that return
+//! serializable views and user-readable error strings. Generic over the
+//! platform so they are tested with `FakePlatform`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use cpm_core::doctor::{self, Check};
+use cpm_core::manager::{Confidence, CreateOptions, LaunchOutcome};
+use cpm_core::platform::ClaudeInstall;
+use cpm_core::process::Owner;
+use cpm_core::signin::SignInSession;
+use cpm_core::{Manager, Platform, Profile, ProfileView};
+use serde::Serialize;
+
+pub type R<T> = Result<T, String>;
+
+fn e(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProfileRow {
+    #[serde(flatten)]
+    pub view: ProfileView,
+    pub needs_sign_in: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstanceRow {
+    pub label: String,
+    pub pid: u32,
+    pub reopened_after_update: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SuspectRow {
+    pub slug: String,
+    pub name: String,
+    pub pid: u32,
+    pub certain: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusView {
+    pub install: Option<ClaudeInstall>,
+    pub instances: Vec<InstanceRow>,
+    pub suspects: Vec<SuspectRow>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SignInResult {
+    pub account_id: Option<String>,
+    pub signed_in: bool,
+    pub reopened: Vec<String>,
+    pub reopen_errors: Vec<String>,
+    pub same_account_as: Vec<String>,
+}
+
+pub struct Backend<P: Platform> {
+    m: Manager<P>,
+    /// Sign-in flows in progress, by profile id.
+    sessions: Mutex<HashMap<String, SignInSession>>,
+}
+
+impl<P: Platform> Backend<P> {
+    pub fn new(m: Manager<P>) -> Self {
+        Self {
+            m,
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn manager(&self) -> &Manager<P> {
+        &self.m
+    }
+
+    fn label(&self, o: &Owner) -> String {
+        match o {
+            Owner::Default => "Default".into(),
+            Owner::Profile(s) => self
+                .m
+                .resolve(s)
+                .map(|t| t.display_name().to_string())
+                .unwrap_or_else(|_| s.clone()),
+            Owner::Unmanaged(d) => format!("Other Claude ({})", d.display()),
+        }
+    }
+
+    pub fn list(&self) -> R<Vec<ProfileRow>> {
+        Ok(self
+            .m
+            .list()
+            .map_err(e)?
+            .into_iter()
+            .map(|view| ProfileRow {
+                needs_sign_in: self.m.needs_sign_in(&view.target),
+                view,
+            })
+            .collect())
+    }
+
+    pub fn create(
+        &self,
+        name: String,
+        slug: Option<String>,
+        color: Option<String>,
+        copy_mcp_from: Option<String>,
+    ) -> R<Profile> {
+        let blank = |s: Option<String>| s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        self.m
+            .create(
+                &name,
+                CreateOptions {
+                    slug: blank(slug),
+                    color: blank(color),
+                    copy_mcp_from: blank(copy_mcp_from),
+                    adopt: false,
+                },
+            )
+            .map_err(e)
+    }
+
+    pub fn rename(&self, ident: &str, new_name: &str) -> R<Profile> {
+        self.m.rename(ident, new_name).map_err(e)
+    }
+
+    pub fn set_color(&self, ident: &str, color: Option<&str>) -> R<Profile> {
+        self.m
+            .set_color(ident, color.filter(|c| !c.is_empty()))
+            .map_err(e)
+    }
+
+    pub fn delete(&self, ident: &str, purge: bool) -> R<Profile> {
+        self.m.delete(ident, purge).map_err(e)
+    }
+
+    pub fn launch(&self, ident: &str) -> R<LaunchOutcome> {
+        self.m.launch(ident).map_err(e)
+    }
+
+    pub fn status(&self) -> R<StatusView> {
+        let s = self.m.status().map_err(e)?;
+        Ok(StatusView {
+            instances: s
+                .instances
+                .iter()
+                .map(|i| InstanceRow {
+                    label: self.label(&i.owner),
+                    pid: i.pid,
+                    reopened_after_update: i.reopened_after_update,
+                })
+                .collect(),
+            suspects: s
+                .suspects
+                .iter()
+                .map(|x| SuspectRow {
+                    name: self.label(&Owner::Profile(x.slug.clone())),
+                    slug: x.slug.clone(),
+                    pid: x.default_pid,
+                    certain: x.confidence == Confidence::Certain,
+                })
+                .collect(),
+            install: s.install,
+        })
+    }
+
+    pub fn doctor(&self) -> R<Vec<Check>> {
+        doctor::run(&self.m).map_err(e)
+    }
+
+    pub fn fix(&self, include_possible: bool) -> R<Vec<String>> {
+        self.m
+            .fix(include_possible, Duration::from_secs(30))
+            .map_err(e)
+    }
+
+    pub fn data_dir(&self, ident: &str) -> R<PathBuf> {
+        Ok(self.m.data_dir(&self.m.resolve(ident).map_err(e)?))
+    }
+
+    // ---- sign-in ----------------------------------------------------------------
+
+    pub fn sign_in_blockers(&self, ident: &str) -> R<Vec<InstanceRow>> {
+        let (_, others) = self.m.sign_in_blockers(ident).map_err(e)?;
+        Ok(others
+            .iter()
+            .map(|i| InstanceRow {
+                label: self.label(&i.owner),
+                pid: i.pid,
+                reopened_after_update: i.reopened_after_update,
+            })
+            .collect())
+    }
+
+    /// Returns the profile id the session is stored under.
+    pub fn sign_in_begin(&self, ident: &str) -> R<String> {
+        let slug = self.m.resolve(ident).map_err(e)?.slug().to_string();
+        if self.sessions.lock().unwrap().contains_key(&slug) {
+            return Err("a sign-in for this profile is already in progress".into());
+        }
+        let s = self
+            .m
+            .begin_sign_in(&slug, Duration::from_secs(30))
+            .map_err(|err| match err {
+                cpm_core::Error::Running(who, pid) => format!(
+                    "Claude window '{}' (pid {pid}) did not quit. Quit it yourself, then try again.",
+                    self.label(&if who == "default" {
+                        Owner::Default
+                    } else {
+                        Owner::Profile(who.clone())
+                    })
+                ),
+                other => other.to_string(),
+            })?;
+        self.sessions.lock().unwrap().insert(slug.clone(), s);
+        Ok(slug)
+    }
+
+    pub fn sign_in_poll(&self, slug: &str) -> R<Option<String>> {
+        let sessions = self.sessions.lock().unwrap();
+        let s = sessions.get(slug).ok_or("no sign-in in progress")?;
+        Ok(self.m.poll_sign_in(s))
+    }
+
+    pub fn sign_in_finish(&self, slug: &str, confirmed: bool) -> R<SignInResult> {
+        let s = self
+            .sessions
+            .lock()
+            .unwrap()
+            .remove(slug)
+            .ok_or("no sign-in in progress")?;
+        let out = self.m.finish_sign_in(s, confirmed).map_err(e)?;
+        Ok(self.result(out))
+    }
+
+    pub fn sign_in_cancel(&self, slug: &str) -> R<SignInResult> {
+        let s = self
+            .sessions
+            .lock()
+            .unwrap()
+            .remove(slug)
+            .ok_or("no sign-in in progress")?;
+        Ok(self.result(self.m.cancel_sign_in(s)))
+    }
+
+    /// Called when the app quits: never leave closed windows closed.
+    pub fn cancel_all(&self) {
+        let all: Vec<SignInSession> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, s)| s)
+            .collect();
+        for s in all {
+            self.m.cancel_sign_in(s);
+        }
+    }
+
+    fn result(&self, out: cpm_core::signin::SignInOutcome) -> SignInResult {
+        SignInResult {
+            account_id: out.account_id,
+            signed_in: out.signed_in,
+            reopened: out.reopened.iter().map(|o| self.label(o)).collect(),
+            reopen_errors: out
+                .reopen_errors
+                .iter()
+                .map(|(o, err)| format!("{}: {err}", self.label(o)))
+                .collect(),
+            same_account_as: out.same_account_as,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpm_core::platform::fake::FakePlatform;
+
+    fn backend() -> Backend<FakePlatform> {
+        Backend::new(Manager::new(FakePlatform::new()).unwrap())
+    }
+
+    fn sign_in_as(b: &Backend<FakePlatform>, slug: &str, id: &str) {
+        let dir = b.data_dir(slug).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            format!(r#"{{"lastKnownAccountUuid":"{id}"}}"#),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn crud_and_rows() {
+        let b = backend();
+        let p = b
+            .create("Work".into(), Some("  ".into()), Some("".into()), None)
+            .unwrap();
+        assert_eq!(
+            p.slug, "work",
+            "blank optional fields from the form are ignored"
+        );
+        let rows = b.list().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[1].needs_sign_in);
+        let json = serde_json::to_value(&rows[1]).unwrap();
+        assert_eq!(json["target"]["kind"], "profile");
+        assert_eq!(json["target"]["slug"], "work");
+        assert_eq!(json["needs_sign_in"], true);
+        assert!(json["data_dir"].is_string());
+
+        b.rename("work", "Acme").unwrap();
+        b.set_color("work", Some("blue")).unwrap();
+        b.set_color("work", Some("")).unwrap();
+        assert!(b.list().unwrap()[1].view.target.display_name() == "Acme");
+        assert!(b
+            .create("acme".into(), None, None, None)
+            .unwrap_err()
+            .contains("already exists"));
+        b.delete("work", true).unwrap();
+        assert_eq!(b.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn status_labels_use_display_names() {
+        let b = backend();
+        b.create("Work".into(), None, None, None).unwrap();
+        b.launch("default").unwrap();
+        b.launch("work").unwrap();
+        let s = b.status().unwrap();
+        let labels: Vec<&str> = s.instances.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["Default", "Work"]);
+    }
+
+    #[test]
+    fn sign_in_session_lifecycle() {
+        let b = backend();
+        b.create("Work".into(), None, None, None).unwrap();
+        b.create("Personal".into(), None, None, None).unwrap();
+        b.launch("personal").unwrap();
+        let blockers = b.sign_in_blockers("Work").unwrap();
+        assert_eq!(blockers.len(), 1);
+        assert_eq!(blockers[0].label, "Personal");
+
+        let slug = b.sign_in_begin("Work").unwrap();
+        assert_eq!(slug, "work");
+        assert!(b
+            .sign_in_begin("work")
+            .unwrap_err()
+            .contains("already in progress"));
+        assert_eq!(b.sign_in_poll(&slug).unwrap(), None);
+        sign_in_as(&b, "work", "acct-1");
+        assert_eq!(b.sign_in_poll(&slug).unwrap().as_deref(), Some("acct-1"));
+        let r = b.sign_in_finish(&slug, false).unwrap();
+        assert!(r.signed_in);
+        assert_eq!(r.reopened, ["Personal"]);
+        assert!(
+            b.sign_in_poll(&slug).is_err(),
+            "session is gone after finish"
+        );
+        assert!(!b.list().unwrap()[1].needs_sign_in);
+    }
+
+    #[test]
+    fn cancel_all_reopens_windows_on_quit() {
+        let b = backend();
+        b.create("Work".into(), None, None, None).unwrap();
+        b.launch("default").unwrap();
+        b.sign_in_begin("work").unwrap();
+        assert_eq!(b.status().unwrap().instances.len(), 1);
+        b.cancel_all();
+        assert_eq!(b.status().unwrap().instances.len(), 2);
+        assert!(b.manager().resolve("work").is_ok());
+    }
+}

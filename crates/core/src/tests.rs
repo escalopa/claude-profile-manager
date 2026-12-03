@@ -368,59 +368,6 @@ fn config_claude_path_overrides_detection() {
 // ---- sign-in -----------------------------------------------------------------
 
 #[test]
-fn sign_in_quits_others_then_detects_account() {
-    let m = mgr();
-    create(&m, "Work");
-    create(&m, "Personal");
-    m.launch("default").unwrap();
-    m.launch("personal").unwrap();
-
-    let (target, others) = m.sign_in_blockers("work").unwrap();
-    assert_eq!(others.len(), 2);
-    let stuck = m.quit_and_wait(&others, Duration::from_secs(5)).unwrap();
-    assert!(stuck.is_empty());
-    assert!(m.instances().unwrap().is_empty());
-
-    assert!(m.needs_sign_in(&target));
-    m.launch_target(&target).unwrap();
-    let baseline = m.account_id(&target);
-    // Not signed in yet: times out.
-    assert_eq!(
-        m.wait_for_sign_in(&target, baseline.as_deref(), Duration::from_secs(3), || {
-            true
-        }),
-        None
-    );
-    write_account(&m, "work", "acct-work");
-    assert_eq!(
-        m.wait_for_sign_in(&target, baseline.as_deref(), Duration::from_secs(3), || {
-            true
-        })
-        .as_deref(),
-        Some("acct-work")
-    );
-    m.mark_signed_in("work").unwrap();
-    assert!(!m.needs_sign_in(&m.resolve("work").unwrap()));
-
-    for i in &others {
-        m.relaunch(i).unwrap();
-    }
-    assert_eq!(m.instances().unwrap().len(), 3);
-}
-
-#[test]
-fn wait_for_sign_in_ignores_unchanged_account_and_can_be_cancelled() {
-    let m = mgr();
-    create(&m, "Work");
-    write_account(&m, "work", "old");
-    let t = m.resolve("work").unwrap();
-    assert_eq!(
-        m.wait_for_sign_in(&t, Some("old"), Duration::from_secs(60), || false),
-        None
-    );
-}
-
-#[test]
 fn quit_and_wait_reports_instances_that_refuse() {
     let m = mgr();
     m.launch("default").unwrap();
