@@ -1,0 +1,8 @@
+[package]
+name = "fake-claude"
+description = "Test double for Claude Desktop used by the CLI integration tests. Not shipped."
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
