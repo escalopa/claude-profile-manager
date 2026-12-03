@@ -209,9 +209,9 @@ fn run(m: &M, cmd: Command) -> Res {
 
 // ---- output helpers -----------------------------------------------------------
 
-fn print_json(v: &impl serde::Serialize) -> Res {
+fn print_json(v: &impl serde::Serialize) -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", serde_json::to_string_pretty(v)?);
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 fn short(id: &str) -> &str {
@@ -242,7 +242,8 @@ fn owner_label(m: &M, o: &Owner) -> String {
 fn list(m: &M, json: bool) -> Res {
     let views = m.list()?;
     if json {
-        return print_json(&views);
+        print_json(&views)?;
+        return Ok(ExitCode::SUCCESS);
     }
     let rows: Vec<[String; 4]> = views
         .iter()
@@ -279,7 +280,8 @@ fn list(m: &M, json: bool) -> Res {
 fn info(m: &M, ident: &str, json: bool) -> Res {
     let v = m.get(ident)?;
     if json {
-        return print_json(&v);
+        print_json(&v)?;
+        return Ok(ExitCode::SUCCESS);
     }
     println!("Name:     {}", v.target.display_name());
     println!("Id:       {}", v.slug());
@@ -492,7 +494,8 @@ fn reopen(m: &M, closed: &[Instance]) {
 fn status(m: &M, json: bool) -> Res {
     let s = m.status()?;
     if json {
-        return print_json(&s);
+        print_json(&s)?;
+        return Ok(ExitCode::SUCCESS);
     }
     match &s.install {
         Some(i) => println!("Claude: {}", i.path.display()),
