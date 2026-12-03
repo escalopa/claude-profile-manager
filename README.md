@@ -4,11 +4,83 @@ Run several Claude Desktop instances side by side, one per account, each fully i
 its own sign-in, settings, cache, and data. Works on macOS, Windows, and Linux, with a CLI (`cpm`) and a desktop UI
 over one shared core.
 
-> **Status: in development.** The core library is done (`crates/core`); the CLI and UI come next. See the plan below.
+> **Status: in development.** Core and CLI work; the desktop UI is next. See the [plan](docs/PLAN.md).
+
+## How it works
+
+Each profile is a separate Claude data folder, passed to the **official, unmodified** Claude app with
+`--user-data-dir`, plus a separate Claude Code config dir (`CLAUDE_CONFIG_DIR`) so the Code tab is isolated
+too. Nothing is copied, patched or re-signed, so Claude's own updates keep working.
+
+| | macOS | Windows | Linux |
+|---|---|---|---|
+| Profile data | `~/Library/Application Support/Claude-<id>` | `%APPDATA%\Claude-<id>` | `~/.config/Claude-<id>` |
+| Tool data | `~/Library/Application Support/claude-profile-manager` | `%APPDATA%\claude-profile-manager` | `~/.config/claude-profile-manager` |
+
+Your existing Claude install is the built-in `default` profile and is never modified.
+
+## Install
+
+From source (needs [Rust](https://rustup.rs) 1.89+):
+
+```bash
+cargo install --git https://github.com/escalopa/claude-profile-manager cpm-cli
+```
+
+This installs the `cpm` binary into `~/.cargo/bin`. Prebuilt binaries come with the first release.
+
+## Usage
+
+```bash
+cpm create "Work"            # new empty profile, id "work"
+cpm login work               # sign it in safely (see below)
+cpm launch work personal     # start several at once
+cpm list                     # profiles, running state, account
+cpm status                   # running instances and problems
+cpm rename work "Acme"       # display name only; data stays put
+cpm delete acme              # asks first; data goes to the trash (--purge to erase)
+cpm doctor                   # check the setup
+```
+
+Profiles can be referred to by id (`work`) or by name (`"Acme"`). Use `--json` on `list`, `info`, `status` and
+`doctor` for scripting.
+
+### Signing in: use `cpm login`
+
+The operating system delivers Claude's sign-in link to **one** running Claude, not to the window that
+asked for it. `cpm login <profile>`:
+
+1. closes the other Claude windows (after asking),
+2. opens only this profile and waits until the sign-in is detected (or you press Enter),
+3. reopens the windows it closed, each with its own profile.
+
+You only need this once per profile; sessions persist afterwards.
+
+### After a Claude update
+
+Claude restarts itself after an update, and that restart forgets which profile it was. `cpm status` shows
+when this happened, and `cpm fix` puts the window back on its profile.
+
+### Other settings
+
+```bash
+cpm config set claude-path "/Applications/Claude.app"   # if auto-detection fails
+cpm color work blue
+cpm create "Client" --copy-mcp-from default             # copy MCP servers once
+```
+
+## Docs
 
 - [Research: how Claude Desktop stores data](docs/research.md)
 - [Existing solutions and why they fail](docs/existing-solutions.md)
-- [Design proposal](docs/design.md)
-- [Plan](docs/PLAN.md)
+- [Design](docs/design.md) · [Plan](docs/PLAN.md)
+- [macOS test report](docs/test-report-macos.md) · [Manual test checklist (Windows, Linux)](docs/manual-testing.md)
+
+## Development
+
+```bash
+cargo test --workspace       # unit tests + CLI end-to-end tests with a fake Claude
+cargo run -p cpm-cli -- list
+```
 
 Unofficial. Not affiliated with Anthropic.

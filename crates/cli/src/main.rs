@@ -1,0 +1,589 @@
+//! `cpm`: run isolated Claude Desktop profiles side by side.
+//! All logic lives in `cpm-core`; this file parses arguments and prints results.
+
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use clap::{Parser, Subcommand};
+use cpm_core::doctor::{self, Level};
+use cpm_core::manager::{Confidence, CreateOptions, LaunchOutcome};
+use cpm_core::process::{Instance, Owner};
+use cpm_core::{Manager, ProfileView, SystemPlatform, Target};
+
+#[derive(Parser)]
+#[command(
+    name = "cpm",
+    version,
+    about = "Run several Claude Desktop accounts side by side, each in its own isolated profile",
+    after_help = "Profiles are referred to by id (e.g. `work`) or by name (e.g. \"Work (Acme)\"). `default` is your normal Claude install."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List profiles and whether they are running
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one profile's details and paths
+    Info {
+        profile: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a new, empty profile
+    Create {
+        /// Display name, e.g. "Work"
+        name: String,
+        /// Fixed id used for folder names (default: derived from the name)
+        #[arg(long = "id")]
+        slug: Option<String>,
+        #[arg(long)]
+        color: Option<String>,
+        /// Copy the MCP server config (claude_desktop_config.json) from another profile once
+        #[arg(long, value_name = "PROFILE")]
+        copy_mcp_from: Option<String>,
+        /// Use an existing Claude-<id> data folder instead of refusing
+        #[arg(long)]
+        adopt: bool,
+        /// Start sign-in for the new profile right away
+        #[arg(long)]
+        login: bool,
+    },
+    /// Change a profile's display name (its data stays where it is)
+    #[command(visible_alias = "mv")]
+    Rename { profile: String, new_name: String },
+    /// Set a profile's color, or `none` to clear it
+    Color { profile: String, color: String },
+    /// Delete a profile; its data goes to the trash unless --purge
+    #[command(visible_alias = "rm")]
+    Delete {
+        profile: String,
+        /// Delete permanently instead of moving to the trash
+        #[arg(long)]
+        purge: bool,
+        /// Do not ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Start one or more profiles (or bring them to the front)
+    #[command(visible_alias = "open")]
+    Launch {
+        #[arg(required = true)]
+        profiles: Vec<String>,
+    },
+    /// Sign a profile in safely: closes other Claude windows so the sign-in link reaches this one
+    Login {
+        profile: String,
+        /// Quit other Claude windows without asking
+        #[arg(short, long)]
+        yes: bool,
+        /// Seconds to wait for sign-in to finish
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
+    /// Show running Claude instances and problems that need attention
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore profiles that an auto-update relaunched as the default profile
+    Fix {
+        /// Also fix timing-based ("possible") cases
+        #[arg(long)]
+        include_possible: bool,
+    },
+    /// Check the setup and report problems
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read or change settings (key: claude-path)
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    Get { key: Option<String> },
+    Set { key: String, value: String },
+    Unset { key: String },
+}
+
+type M = Manager<SystemPlatform>;
+type Res = Result<ExitCode, Box<dyn std::error::Error>>;
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cpm_core::system()
+        .map_err(Into::into)
+        .and_then(|m| run(&m, cli.command))
+    {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(m: &M, cmd: Command) -> Res {
+    match cmd {
+        Command::List { json } => list(m, json),
+        Command::Info { profile, json } => info(m, &profile, json),
+        Command::Create {
+            name,
+            slug,
+            color,
+            copy_mcp_from,
+            adopt,
+            login: then_login,
+        } => {
+            let p = m.create(
+                &name,
+                CreateOptions {
+                    slug,
+                    color,
+                    copy_mcp_from,
+                    adopt,
+                },
+            )?;
+            println!("Created profile '{}' (id: {}).", p.name, p.slug);
+            if then_login {
+                login(m, &p.slug, false, 600)
+            } else {
+                println!("Next: `cpm login {}` to sign it in.", p.slug);
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+        Command::Rename { profile, new_name } => {
+            let p = m.rename(&profile, &new_name)?;
+            println!("Renamed to '{}' (id {} unchanged).", p.name, p.slug);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Color { profile, color } => {
+            let c = (!color.eq_ignore_ascii_case("none")).then_some(color.as_str());
+            let p = m.set_color(&profile, c)?;
+            println!(
+                "'{}' color: {}.",
+                p.name,
+                p.color.as_deref().unwrap_or("none")
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Delete {
+            profile,
+            purge,
+            yes,
+        } => delete(m, &profile, purge, yes),
+        Command::Launch { profiles } => launch(m, &profiles),
+        Command::Login {
+            profile,
+            yes,
+            timeout,
+        } => login(m, &profile, yes, timeout),
+        Command::Status { json } => status(m, json),
+        Command::Fix { include_possible } => {
+            let fixed = m.fix(include_possible, Duration::from_secs(30))?;
+            if fixed.is_empty() {
+                println!("Nothing to fix.");
+            } else {
+                println!("Relaunched as their own profiles: {}.", fixed.join(", "));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Doctor { json } => doctor_cmd(m, json),
+        Command::Config { action } => config(m, action),
+    }
+}
+
+// ---- output helpers -----------------------------------------------------------
+
+fn print_json(v: &impl serde::Serialize) -> Res {
+    println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn short(id: &str) -> &str {
+    &id[..id.len().min(8)]
+}
+
+fn running_label(v: &ProfileView) -> String {
+    match v.running.as_slice() {
+        [] => "stopped".into(),
+        [i] => format!("running (pid {})", i.pid),
+        many => format!("running ({} processes)", many.len()),
+    }
+}
+
+fn owner_label(m: &M, o: &Owner) -> String {
+    match o {
+        Owner::Default => "default".into(),
+        Owner::Profile(s) => m
+            .resolve(s)
+            .map(|t| format!("{} ({s})", t.display_name()))
+            .unwrap_or_else(|_| s.clone()),
+        Owner::Unmanaged(d) => format!("unmanaged: {}", d.display()),
+    }
+}
+
+// ---- commands -------------------------------------------------------------------
+
+fn list(m: &M, json: bool) -> Res {
+    let views = m.list()?;
+    if json {
+        return print_json(&views);
+    }
+    let rows: Vec<[String; 4]> = views
+        .iter()
+        .map(|v| {
+            [
+                v.slug().to_string(),
+                v.target.display_name().to_string(),
+                running_label(v),
+                v.account_id
+                    .as_deref()
+                    .map(|a| short(a).to_string())
+                    .unwrap_or_else(|| "-".into()),
+            ]
+        })
+        .collect();
+    let header = ["ID", "NAME", "STATUS", "ACCOUNT"].map(String::from);
+    let mut w = [0usize; 4];
+    for r in std::iter::once(&header).chain(&rows) {
+        for (i, c) in r.iter().enumerate() {
+            w[i] = w[i].max(c.chars().count());
+        }
+    }
+    for r in std::iter::once(&header).chain(&rows) {
+        let line: Vec<String> = r
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{c:<width$}", width = w[i]))
+            .collect();
+        println!("{}", line.join("  ").trim_end());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn info(m: &M, ident: &str, json: bool) -> Res {
+    let v = m.get(ident)?;
+    if json {
+        return print_json(&v);
+    }
+    println!("Name:     {}", v.target.display_name());
+    println!("Id:       {}", v.slug());
+    if let Target::Profile(p) = &v.target {
+        if let Some(c) = &p.color {
+            println!("Color:    {c}");
+        }
+        println!("Created:  {}", p.created_at.format("%Y-%m-%d %H:%M UTC"));
+    }
+    println!("Status:   {}", running_label(&v));
+    println!(
+        "Account:  {}",
+        v.account_id.as_deref().unwrap_or("not signed in")
+    );
+    println!("Data:     {}", v.data_dir.display());
+    match &v.code_dir {
+        Some(c) => println!("Code:     {}", c.display()),
+        None => println!("Code:     ~/.claude (shared with your terminal `claude`)"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn confirm(question: &str, assume_yes: bool) -> Result<bool, Box<dyn std::error::Error>> {
+    if assume_yes {
+        return Ok(true);
+    }
+    if !io::stdin().is_terminal() {
+        return Err("confirmation needed; re-run with --yes".into());
+    }
+    print!("{question} [y/N] ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line)?;
+    Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+fn delete(m: &M, ident: &str, purge: bool, yes: bool) -> Res {
+    let v = m.get(ident)?;
+    let what = if purge {
+        "PERMANENTLY delete"
+    } else {
+        "move to the trash"
+    };
+    println!("Profile '{}' ({}):", v.target.display_name(), v.slug());
+    println!("  data: {}", v.data_dir.display());
+    if let Some(c) = &v.code_dir {
+        println!("  code: {}", c.display());
+    }
+    if !confirm(
+        &format!("This will {what} its local data, sign-in and settings. Continue?"),
+        yes,
+    )? {
+        println!("Cancelled.");
+        return Ok(ExitCode::FAILURE);
+    }
+    let p = m.delete(ident, purge)?;
+    println!(
+        "Deleted '{}'{}.",
+        p.name,
+        if purge { "" } else { " (data is in the trash)" }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn launch(m: &M, idents: &[String]) -> Res {
+    // Resolve everything first so a typo doesn't leave a half-started set.
+    let targets: Vec<Target> = idents
+        .iter()
+        .map(|i| m.resolve(i))
+        .collect::<Result<_, _>>()?;
+    for t in &targets {
+        let others_running = m
+            .instances()?
+            .iter()
+            .any(|i| !matches!(&i.owner, Owner::Profile(s) if s == t.slug()));
+        let outcome = m.launch_target(t)?;
+        match outcome {
+            LaunchOutcome::Started => println!("Started '{}'.", t.display_name()),
+            LaunchOutcome::Focused => println!(
+                "'{}' is already running; brought it to the front.",
+                t.display_name()
+            ),
+        }
+        if outcome == LaunchOutcome::Started && m.needs_sign_in(t) && others_running {
+            eprintln!(
+                "note: '{}' is not signed in yet and other Claude windows are open. The sign-in link may land in one of them; use `cpm login {}` instead.",
+                t.display_name(),
+                t.slug()
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn login(m: &M, ident: &str, yes: bool, timeout: u64) -> Res {
+    let (target, others) = m.sign_in_blockers(ident)?;
+    let name = target.display_name().to_string();
+
+    let mut closed: Vec<Instance> = Vec::new();
+    if !others.is_empty() {
+        println!(
+            "The sign-in link is delivered to only one running Claude, so these must close first:"
+        );
+        for i in &others {
+            println!("  - {} (pid {})", owner_label(m, &i.owner), i.pid);
+        }
+        if !confirm("Quit them now? They are reopened after sign-in.", yes)? {
+            println!("Cancelled.");
+            return Ok(ExitCode::FAILURE);
+        }
+        let stuck = m.quit_and_wait(&others, Duration::from_secs(30))?;
+        closed = others
+            .iter()
+            .filter(|i| !stuck.contains(i))
+            .cloned()
+            .collect();
+        if !stuck.is_empty() {
+            reopen(m, &closed);
+            let pids: Vec<String> = stuck.iter().map(|i| i.pid.to_string()).collect();
+            return Err(format!(
+                "these Claude windows did not quit (pid {}); quit them manually and run `cpm login {}` again",
+                pids.join(", "),
+                target.slug()
+            )
+            .into());
+        }
+    }
+
+    let baseline = m.account_id(&target);
+    m.launch_target(&target)?;
+    let interactive = io::stdin().is_terminal();
+    println!(
+        "Sign in to '{name}' in the Claude window that just opened.{}",
+        if interactive {
+            " Waiting… (press Enter if you are done and it isn't detected)"
+        } else {
+            " Waiting…"
+        }
+    );
+
+    let confirmed = Arc::new(AtomicBool::new(false));
+    if interactive {
+        let flag = confirmed.clone();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            if matches!(io::stdin().lock().read_line(&mut line), Ok(n) if n > 0) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+    let detected = m.wait_for_sign_in(
+        &target,
+        baseline.as_deref(),
+        Duration::from_secs(timeout),
+        || !confirmed.load(Ordering::SeqCst),
+    );
+
+    let ok = match (&detected, confirmed.load(Ordering::SeqCst)) {
+        (Some(acct), _) => {
+            println!("Signed in (account {}).", short(acct));
+            true
+        }
+        (None, true) => {
+            println!("Marked as signed in (confirmed by you).");
+            true
+        }
+        (None, false) => {
+            eprintln!("Sign-in was not detected within {timeout}s.");
+            false
+        }
+    };
+    if ok {
+        m.mark_signed_in(target.slug())?;
+    }
+    reopen(m, &closed);
+
+    if let Some(acct) = &detected {
+        let twins: Vec<String> = m
+            .list()?
+            .into_iter()
+            .filter(|v| v.slug() != target.slug() && v.account_id.as_deref() == Some(acct))
+            .map(|v| v.target.display_name().to_string())
+            .collect();
+        if !twins.is_empty() {
+            eprintln!(
+                "warning: '{name}' uses the same account as {}. If that's not intended, sign out there.",
+                twins.join(", ")
+            );
+        }
+    }
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn reopen(m: &M, closed: &[Instance]) {
+    for i in closed {
+        match m.relaunch(i) {
+            Ok(()) => println!("Reopened {}.", owner_label(m, &i.owner)),
+            Err(e) => eprintln!(
+                "warning: could not reopen {}: {e}",
+                owner_label(m, &i.owner)
+            ),
+        }
+    }
+}
+
+fn status(m: &M, json: bool) -> Res {
+    let s = m.status()?;
+    if json {
+        return print_json(&s);
+    }
+    match &s.install {
+        Some(i) => println!("Claude: {}", i.path.display()),
+        None => println!("Claude: not found (set it with `cpm config set claude-path <path>`)"),
+    }
+    if s.instances.is_empty() {
+        println!("No Claude instances running.");
+    } else {
+        println!("Running:");
+        for i in &s.instances {
+            println!(
+                "  pid {:<7} {}{}",
+                i.pid,
+                owner_label(m, &i.owner),
+                if i.reopened_after_update {
+                    "  [reopened after update]"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    for x in &s.suspects {
+        let how = match x.confidence {
+            Confidence::Certain => "was relaunched by an update as the default profile",
+            Confidence::Possible => "may have been relaunched by an update as the default profile",
+        };
+        println!(
+            "! '{}' {how} (pid {}). Run `cpm fix`{}.",
+            x.slug,
+            x.default_pid,
+            if x.confidence == Confidence::Possible {
+                " --include-possible"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn doctor_cmd(m: &M, json: bool) -> Res {
+    let checks = doctor::run(m)?;
+    let failed = checks.iter().any(|c| c.level == Level::Fail);
+    if json {
+        print_json(&checks)?;
+    } else {
+        for c in &checks {
+            let tag = match c.level {
+                Level::Ok => "ok  ",
+                Level::Warn => "warn",
+                Level::Fail => "FAIL",
+            };
+            println!("[{tag}] {}: {}", c.title, c.detail);
+        }
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn config(m: &M, action: ConfigAction) -> Res {
+    match action {
+        ConfigAction::Get { key } => {
+            let cfg = m.config()?;
+            match key.as_deref() {
+                None | Some("claude-path") => {
+                    let detected = m.install().map(|i| i.path.display().to_string());
+                    println!(
+                        "claude-path = {}",
+                        cfg.claude_path
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| format!(
+                                "(auto: {})",
+                                detected.unwrap_or_else(|| "not found".into())
+                            ))
+                    );
+                }
+                Some(k) => return Err(cpm_core::Error::UnknownConfigKey(k.into()).into()),
+            }
+        }
+        ConfigAction::Set { key, value } => {
+            m.set_config(&key, Some(&value))?;
+            println!("{key} = {value}");
+        }
+        ConfigAction::Unset { key } => {
+            m.set_config(&key, None)?;
+            println!("{key} unset (auto-detect).");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
