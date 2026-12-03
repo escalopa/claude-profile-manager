@@ -1,0 +1,24 @@
+[package]
+name = "cpm-core"
+description = "Core library for Claude Profile Manager: isolated Claude Desktop profiles"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# Exposes the in-memory FakePlatform to other crates' tests.
+testing = ["dep:tempfile"]
+
+[dependencies]
+chrono = { version = "0.4.45", features = ["serde"] }
+dirs = "7.0.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sysinfo = "0.38.4"
+thiserror = "2.0.21"
+trash = "5.4.0"
+tempfile = { version = "3.27.0", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"

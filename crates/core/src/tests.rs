@@ -1,0 +1,518 @@
+//! Behaviour of the operations both front-ends expose, against FakePlatform.
+
+use std::fs;
+use std::time::Duration;
+
+use crate::doctor::{self, Level};
+use crate::error::Error;
+use crate::manager::{Confidence, CreateOptions, LaunchOutcome, Manager};
+use crate::model::Target;
+use crate::platform::fake::FakePlatform;
+use crate::platform::Platform;
+use crate::process::{Owner, REOPENED_AFTER_UPDATE};
+
+fn mgr() -> Manager<FakePlatform> {
+    Manager::new(FakePlatform::new()).unwrap()
+}
+
+fn create(m: &Manager<FakePlatform>, name: &str) -> crate::Profile {
+    m.create(name, CreateOptions::default()).unwrap()
+}
+
+fn data_dir(m: &Manager<FakePlatform>, ident: &str) -> std::path::PathBuf {
+    m.data_dir(&m.resolve(ident).unwrap())
+}
+
+fn arg_strings(m: &Manager<FakePlatform>) -> Vec<Vec<String>> {
+    m.platform()
+        .spawned()
+        .iter()
+        .map(|c| {
+            c.args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        })
+        .collect()
+}
+
+fn write_account(m: &Manager<FakePlatform>, ident: &str, id: &str) {
+    let dir = data_dir(m, ident);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.json"),
+        format!(r#"{{"lastKnownAccountUuid":"{id}"}}"#),
+    )
+    .unwrap();
+}
+
+// ---- create / list ----------------------------------------------------------
+
+#[test]
+fn list_starts_with_default() {
+    let m = mgr();
+    let l = m.list().unwrap();
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].target, Target::Default);
+    assert!(l[0].code_dir.is_none());
+}
+
+#[test]
+fn create_makes_isolated_dirs() {
+    let m = mgr();
+    let p = create(&m, "Work (Acme)");
+    assert_eq!(p.slug, "work-acme");
+    let l = m.list().unwrap();
+    assert_eq!(l.len(), 2);
+    let v = &l[1];
+    assert!(v.data_dir.ends_with("Claude-work-acme"));
+    assert!(v.data_dir.is_dir());
+    let code = v.code_dir.as_ref().unwrap();
+    assert!(code.is_dir());
+    assert!(
+        code.starts_with(m.home()),
+        "Code dir lives under the tool's home"
+    );
+    assert_ne!(v.data_dir, m.default_data_dir());
+}
+
+#[test]
+fn create_rejects_duplicate_and_reserved_names() {
+    let m = mgr();
+    create(&m, "Work");
+    assert!(matches!(
+        m.create("work", Default::default()),
+        Err(Error::NameTaken(_))
+    ));
+    assert!(matches!(
+        m.create("Default", Default::default()),
+        Err(Error::NameTaken(_))
+    ));
+    assert!(matches!(
+        m.create("   ", Default::default()),
+        Err(Error::EmptyName)
+    ));
+}
+
+#[test]
+fn create_never_reuses_a_foreign_folder() {
+    let m = mgr();
+    // e.g. another app's "Claude-Dev" data next to Claude's.
+    let foreign = m.platform().app_data_dir().unwrap().join("Claude-dev");
+    fs::create_dir_all(&foreign).unwrap();
+    let p = create(&m, "Dev");
+    assert_eq!(p.slug, "dev-2");
+
+    let explicit = m.create(
+        "Other",
+        CreateOptions {
+            slug: Some("dev".into()),
+            ..Default::default()
+        },
+    );
+    assert!(matches!(explicit, Err(Error::DataDirExists(_))));
+
+    let adopted = m
+        .create(
+            "Adopted",
+            CreateOptions {
+                slug: Some("dev".into()),
+                adopt: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(adopted.slug, "dev");
+}
+
+#[test]
+fn create_with_non_latin_name_gets_generic_slug() {
+    let m = mgr();
+    assert_eq!(create(&m, "Работа").slug, "profile");
+    assert_eq!(create(&m, "Личное").slug, "profile-2");
+    assert_eq!(m.resolve("работа").unwrap().display_name(), "Работа");
+}
+
+#[test]
+fn create_validates_slug_and_color() {
+    let m = mgr();
+    let bad = CreateOptions {
+        slug: Some("Bad Slug".into()),
+        ..Default::default()
+    };
+    assert!(matches!(m.create("x", bad), Err(Error::InvalidSlug(_))));
+    let bad = CreateOptions {
+        color: Some("chartreuse".into()),
+        ..Default::default()
+    };
+    assert!(matches!(m.create("x", bad), Err(Error::InvalidColor(_))));
+    assert!(
+        m.list().unwrap().len() == 1,
+        "failed creates leave nothing behind"
+    );
+}
+
+#[test]
+fn copy_mcp_copies_only_mcp_config() {
+    let m = mgr();
+    let def = m.default_data_dir();
+    fs::create_dir_all(&def).unwrap();
+    fs::write(
+        def.join("claude_desktop_config.json"),
+        "{\"mcpServers\":{}}",
+    )
+    .unwrap();
+    fs::write(def.join("Cookies"), "session").unwrap();
+    m.create(
+        "Work",
+        CreateOptions {
+            copy_mcp_from: Some("default".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let d = data_dir(&m, "work");
+    assert!(d.join("claude_desktop_config.json").is_file());
+    assert!(!d.join("Cookies").exists());
+}
+
+// ---- rename / delete --------------------------------------------------------
+
+#[test]
+fn rename_changes_name_not_paths() {
+    let m = mgr();
+    create(&m, "Work");
+    let before = data_dir(&m, "work");
+    let p = m.rename("Work", "Acme Corp").unwrap();
+    assert_eq!(p.slug, "work");
+    assert_eq!(p.name, "Acme Corp");
+    assert_eq!(data_dir(&m, "acme corp"), before);
+    assert!(before.is_dir());
+}
+
+#[test]
+fn rename_guards() {
+    let m = mgr();
+    create(&m, "A");
+    create(&m, "B");
+    assert!(matches!(m.rename("a", "b"), Err(Error::NameTaken(_))));
+    assert!(matches!(m.rename("a", "default"), Err(Error::NameTaken(_))));
+    assert!(matches!(
+        m.rename("default", "x"),
+        Err(Error::DefaultImmutable(_))
+    ));
+    assert!(matches!(m.rename("nope", "x"), Err(Error::NotFound(_))));
+    // Renaming to a different case of its own name is fine.
+    assert_eq!(m.rename("a", "a").unwrap().name, "a");
+}
+
+#[test]
+fn delete_trashes_everything_and_forgets_profile() {
+    let m = mgr();
+    create(&m, "Work");
+    let d = data_dir(&m, "work");
+    let code = m.code_dir(&m.resolve("work").unwrap()).unwrap();
+    m.launch("work").unwrap();
+    m.platform()
+        .procs()
+        .iter()
+        .for_each(|p| m.platform().kill(p.pid));
+    m.delete("work", false).unwrap();
+    assert!(!d.exists() && !code.exists());
+    let trashed = m.platform().trashed();
+    assert!(trashed.contains(&d));
+    assert!(matches!(m.resolve("work"), Err(Error::NotFound(_))));
+    assert!(
+        m.status().unwrap().suspects.is_empty(),
+        "launch record removed too"
+    );
+}
+
+#[test]
+fn delete_purge_skips_trash() {
+    let m = mgr();
+    create(&m, "Work");
+    let d = data_dir(&m, "work");
+    m.delete("work", true).unwrap();
+    assert!(!d.exists());
+    assert!(m.platform().trashed().is_empty());
+}
+
+#[test]
+fn delete_refuses_running_and_default() {
+    let m = mgr();
+    create(&m, "Work");
+    m.launch("work").unwrap();
+    assert!(matches!(m.delete("work", false), Err(Error::Running(..))));
+    assert!(data_dir(&m, "work").is_dir());
+    assert!(matches!(
+        m.delete("default", false),
+        Err(Error::DefaultImmutable(_))
+    ));
+}
+
+// ---- launch / processes -----------------------------------------------------
+
+#[test]
+fn launch_passes_data_dir_and_code_dir() {
+    let m = mgr();
+    create(&m, "Work");
+    assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Started);
+    let cmd = &m.platform().spawned()[0];
+    let d = data_dir(&m, "work");
+    assert_eq!(
+        arg_strings(&m)[0],
+        [format!("--user-data-dir={}", d.display())]
+    );
+    assert_eq!(cmd.env[0].0, "CLAUDE_CONFIG_DIR");
+}
+
+#[test]
+fn launch_twice_focuses_instead_of_duplicating() {
+    let m = mgr();
+    create(&m, "Work");
+    m.launch("work").unwrap();
+    assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Focused);
+    assert_eq!(m.instances().unwrap().len(), 1);
+}
+
+#[test]
+fn two_profiles_and_default_run_side_by_side() {
+    let m = mgr();
+    create(&m, "Work");
+    create(&m, "Personal");
+    m.launch("work").unwrap();
+    m.launch("personal").unwrap();
+    m.launch("default").unwrap();
+    let owners: Vec<Owner> = m
+        .instances()
+        .unwrap()
+        .into_iter()
+        .map(|i| i.owner)
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            Owner::Profile("work".into()),
+            Owner::Profile("personal".into()),
+            Owner::Default
+        ]
+    );
+    let l = m.list().unwrap();
+    assert!(l.iter().all(|v| v.is_running()));
+    // Default launch carries no profile flag or env.
+    assert!(arg_strings(&m)[2].is_empty());
+    assert!(m.platform().spawned()[2].env.is_empty());
+}
+
+#[test]
+fn classification_ignores_helpers_and_lookalikes() {
+    let m = mgr();
+    create(&m, "Work");
+    let d = data_dir(&m, "work").display().to_string();
+    let flag = format!("--user-data-dir={d}");
+    m.platform().add_claude(&[&flag]);
+    m.platform().add_claude(&["--type=renderer", &flag]);
+    m.platform()
+        .add_claude(&["--user-data-dir=/somewhere/else"]);
+    // Claude Code CLI: a different binary that is also called "claude".
+    m.platform()
+        .add_process(Some("/usr/local/bin/claude".into()), &["claude"]);
+    let owners: Vec<Owner> = m
+        .instances()
+        .unwrap()
+        .into_iter()
+        .map(|i| i.owner)
+        .collect();
+    assert_eq!(
+        owners,
+        [
+            Owner::Profile("work".into()),
+            Owner::Unmanaged("/somewhere/else".into())
+        ]
+    );
+}
+
+#[test]
+fn explicit_default_dir_counts_as_default() {
+    let m = mgr();
+    let flag = format!("--user-data-dir={}", m.default_data_dir().display());
+    m.platform().add_claude(&[&flag]);
+    assert_eq!(m.instances().unwrap()[0].owner, Owner::Default);
+}
+
+#[test]
+fn missing_claude_is_a_clear_error() {
+    let m = mgr();
+    m.platform().set_install(None);
+    create(&m, "Work");
+    assert!(matches!(m.launch("work"), Err(Error::ClaudeNotFound)));
+    assert!(m.instances().unwrap().is_empty());
+}
+
+#[test]
+fn config_claude_path_overrides_detection() {
+    let m = mgr();
+    let custom = m.platform().root().join("elsewhere/claude");
+    m.set_config("claude-path", Some(custom.to_str().unwrap()))
+        .unwrap();
+    assert_eq!(m.install().unwrap().path, custom);
+    m.set_config("claude-path", None).unwrap();
+    assert_ne!(m.install().unwrap().path, custom);
+    assert!(matches!(
+        m.set_config("color", Some("x")),
+        Err(Error::UnknownConfigKey(_))
+    ));
+}
+
+// ---- sign-in -----------------------------------------------------------------
+
+#[test]
+fn sign_in_quits_others_then_detects_account() {
+    let m = mgr();
+    create(&m, "Work");
+    create(&m, "Personal");
+    m.launch("default").unwrap();
+    m.launch("personal").unwrap();
+
+    let (target, others) = m.sign_in_blockers("work").unwrap();
+    assert_eq!(others.len(), 2);
+    let stuck = m.quit_and_wait(&others, Duration::from_secs(5)).unwrap();
+    assert!(stuck.is_empty());
+    assert!(m.instances().unwrap().is_empty());
+
+    assert!(m.needs_sign_in(&target));
+    m.launch_target(&target).unwrap();
+    let baseline = m.account_id(&target);
+    // Not signed in yet: times out.
+    assert_eq!(
+        m.wait_for_sign_in(&target, baseline.as_deref(), Duration::from_secs(3), || {
+            true
+        }),
+        None
+    );
+    write_account(&m, "work", "acct-work");
+    assert_eq!(
+        m.wait_for_sign_in(&target, baseline.as_deref(), Duration::from_secs(3), || {
+            true
+        })
+        .as_deref(),
+        Some("acct-work")
+    );
+    m.mark_signed_in("work").unwrap();
+    assert!(!m.needs_sign_in(&m.resolve("work").unwrap()));
+
+    for i in &others {
+        m.relaunch(i).unwrap();
+    }
+    assert_eq!(m.instances().unwrap().len(), 3);
+}
+
+#[test]
+fn wait_for_sign_in_ignores_unchanged_account_and_can_be_cancelled() {
+    let m = mgr();
+    create(&m, "Work");
+    write_account(&m, "work", "old");
+    let t = m.resolve("work").unwrap();
+    assert_eq!(
+        m.wait_for_sign_in(&t, Some("old"), Duration::from_secs(60), || false),
+        None
+    );
+}
+
+#[test]
+fn quit_and_wait_reports_instances_that_refuse() {
+    let m = mgr();
+    m.launch("default").unwrap();
+    let inst = m.instances().unwrap();
+    m.platform().make_stubborn(inst[0].pid);
+    let stuck = m.quit_and_wait(&inst, Duration::from_secs(2)).unwrap();
+    assert_eq!(stuck, inst);
+}
+
+// ---- update relaunch -----------------------------------------------------------
+
+#[test]
+fn detects_certain_update_relaunch_and_fixes_it() {
+    let m = mgr();
+    create(&m, "Work");
+    m.launch("work").unwrap();
+    let pid = m.instances().unwrap()[0].pid;
+    // Update: the profile process exits and comes back without its flag.
+    m.platform().kill(pid);
+    m.platform().advance(3600);
+    m.platform().add_claude(&[REOPENED_AFTER_UPDATE]);
+    let s = m.status().unwrap();
+    assert_eq!(s.suspects.len(), 1);
+    assert_eq!(s.suspects[0].slug, "work");
+    assert_eq!(s.suspects[0].confidence, Confidence::Certain);
+
+    let fixed = m.fix(false, Duration::from_secs(5)).unwrap();
+    assert_eq!(fixed, ["work"]);
+    let owners: Vec<Owner> = m
+        .instances()
+        .unwrap()
+        .into_iter()
+        .map(|i| i.owner)
+        .collect();
+    assert_eq!(owners, [Owner::Profile("work".into())]);
+    assert!(m.status().unwrap().suspects.is_empty());
+}
+
+#[test]
+fn timing_only_relaunch_is_possible_and_not_fixed_by_default() {
+    let m = mgr();
+    create(&m, "Work");
+    m.launch("work").unwrap();
+    let pid = m.instances().unwrap()[0].pid;
+    m.platform().kill(pid);
+    m.platform().advance(60);
+    m.platform().add_claude(&[]);
+    let s = m.status().unwrap();
+    assert_eq!(s.suspects[0].confidence, Confidence::Possible);
+    assert!(m.fix(false, Duration::from_secs(5)).unwrap().is_empty());
+    assert_eq!(m.instances().unwrap()[0].owner, Owner::Default);
+}
+
+#[test]
+fn default_running_before_launch_is_not_a_suspect() {
+    let m = mgr();
+    create(&m, "Work");
+    m.platform().add_claude(&[]);
+    m.platform().advance(10);
+    m.launch("work").unwrap();
+    let pid = m.instances().unwrap()[1].pid;
+    m.platform().kill(pid);
+    assert!(m.status().unwrap().suspects.is_empty());
+}
+
+// ---- doctor --------------------------------------------------------------------
+
+#[test]
+fn doctor_flags_shared_account_and_missing_folder() {
+    let m = mgr();
+    create(&m, "Work");
+    create(&m, "Personal");
+    write_account(&m, "work", "same");
+    write_account(&m, "default", "same");
+    fs::remove_dir_all(data_dir(&m, "personal")).unwrap();
+    let checks = doctor::run(&m).unwrap();
+    let warn = |needle: &str| {
+        checks
+            .iter()
+            .any(|c| c.level == Level::Warn && c.title.contains(needle))
+    };
+    assert!(warn("share one account"));
+    assert!(warn("no data folder"));
+}
+
+#[test]
+fn doctor_ok_on_clean_setup() {
+    let m = mgr();
+    let exe = m.install().unwrap().executable();
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, "").unwrap();
+    create(&m, "Work");
+    let checks = doctor::run(&m).unwrap();
+    assert!(checks.iter().all(|c| c.level == Level::Ok), "{checks:#?}");
+}

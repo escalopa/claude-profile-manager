@@ -1,0 +1,671 @@
+//! The operations both front-ends expose. The CLI and the UI call these and
+//! only format the results.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::Utc;
+use serde::Serialize;
+
+use crate::account;
+use crate::error::{Error, IoContext, Result};
+use crate::launch;
+use crate::model::{
+    validate_color, Config, LaunchRecord, Profile, Registry, State, Target, DEFAULT_SLUG,
+};
+use crate::paths;
+use crate::platform::{ClaudeInstall, Platform};
+use crate::process::{self, Instance, Owner, REOPENED_AFTER_UPDATE};
+use crate::slug;
+use crate::store::Store;
+
+const REGISTRY: &str = "profiles.json";
+const STATE: &str = "state.json";
+const CONFIG: &str = "config.json";
+
+/// Overrides Claude detection, mainly for tests.
+pub const ENV_CLAUDE_PATH: &str = "CPM_CLAUDE_PATH";
+
+/// Claude's MCP server config; the only file `--copy-mcp-from` copies.
+const MCP_CONFIG: &str = "claude_desktop_config.json";
+
+/// A default instance that started this soon after a profile launch, while that
+/// profile is gone, is reported as a *possible* update relaunch.
+const RELAUNCH_WINDOW_SECS: u64 = 15 * 60;
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateOptions {
+    pub slug: Option<String>,
+    pub color: Option<String>,
+    /// Copy the MCP server config from another profile (or "default") once.
+    pub copy_mcp_from: Option<String>,
+    /// Use an existing `Claude-<slug>` folder instead of refusing.
+    pub adopt: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileView {
+    pub target: Target,
+    pub data_dir: PathBuf,
+    /// `None` for the default profile (it uses `~/.claude`).
+    pub code_dir: Option<PathBuf>,
+    pub running: Vec<Instance>,
+    pub account_id: Option<String>,
+}
+
+impl ProfileView {
+    pub fn slug(&self) -> &str {
+        self.target.slug()
+    }
+    pub fn is_running(&self) -> bool {
+        !self.running.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    /// Claude marked the default instance `--reopened-after-update`.
+    Certain,
+    /// Timing only.
+    Possible,
+}
+
+/// A profile that seems to have been relaunched by an update as the default instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelaunchSuspect {
+    pub slug: String,
+    pub default_pid: u32,
+    pub confidence: Confidence,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub install: Option<ClaudeInstall>,
+    pub instances: Vec<Instance>,
+    pub suspects: Vec<RelaunchSuspect>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchOutcome {
+    Started,
+    /// It was already running; Claude brings its window to the front.
+    Focused,
+}
+
+pub struct Manager<P: Platform> {
+    platform: P,
+    store: Store,
+    app_data: PathBuf,
+}
+
+impl<P: Platform> Manager<P> {
+    pub fn new(platform: P) -> Result<Self> {
+        let store = Store::new(platform.cpm_data_dir()?);
+        let app_data = platform.app_data_dir()?;
+        Ok(Self {
+            platform,
+            store,
+            app_data,
+        })
+    }
+
+    pub fn platform(&self) -> &P {
+        &self.platform
+    }
+
+    pub fn home(&self) -> &Path {
+        self.store.dir()
+    }
+
+    // ---- paths ---------------------------------------------------------------
+
+    pub fn default_data_dir(&self) -> PathBuf {
+        self.app_data.join("Claude")
+    }
+
+    pub fn data_dir(&self, target: &Target) -> PathBuf {
+        match target {
+            Target::Default => self.default_data_dir(),
+            Target::Profile(p) => self.app_data.join(format!("Claude-{}", p.slug)),
+        }
+    }
+
+    pub fn code_dir(&self, target: &Target) -> Option<PathBuf> {
+        match target {
+            Target::Default => None,
+            Target::Profile(p) => Some(self.profile_home(&p.slug).join("claude-code")),
+        }
+    }
+
+    fn profile_home(&self, slug: &str) -> PathBuf {
+        self.store.dir().join("profiles").join(slug)
+    }
+
+    // ---- config --------------------------------------------------------------
+
+    pub fn config(&self) -> Result<Config> {
+        self.store.read(CONFIG)
+    }
+
+    pub fn set_config(&self, key: &str, value: Option<&str>) -> Result<Config> {
+        let _lock = self.store.lock()?;
+        let mut cfg: Config = self.store.read(CONFIG)?;
+        match key {
+            "claude-path" => cfg.claude_path = value.map(PathBuf::from),
+            other => return Err(Error::UnknownConfigKey(other.to_string())),
+        }
+        self.store.write(CONFIG, &cfg)?;
+        Ok(cfg)
+    }
+
+    /// `CPM_CLAUDE_PATH` > `claude-path` setting > auto-detection.
+    pub fn install(&self) -> Option<ClaudeInstall> {
+        if let Some(p) = std::env::var_os(ENV_CLAUDE_PATH).filter(|v| !v.is_empty()) {
+            return Some(ClaudeInstall::custom(PathBuf::from(p)));
+        }
+        if let Some(p) = self.config().ok().and_then(|c| c.claude_path) {
+            return Some(ClaudeInstall::custom(p));
+        }
+        self.platform.detect_claude()
+    }
+
+    fn require_install(&self) -> Result<ClaudeInstall> {
+        self.install().ok_or(Error::ClaudeNotFound)
+    }
+
+    // ---- registry ------------------------------------------------------------
+
+    fn registry(&self) -> Result<Registry> {
+        self.store.read(REGISTRY)
+    }
+
+    /// Finds a profile by id or by display name (case-insensitive). "default"
+    /// is the normal Claude install.
+    pub fn resolve(&self, ident: &str) -> Result<Target> {
+        let ident = ident.trim();
+        if names_eq(ident, DEFAULT_SLUG) {
+            return Ok(Target::Default);
+        }
+        let reg = self.registry()?;
+        reg.profiles
+            .iter()
+            .find(|p| p.slug == ident)
+            .or_else(|| reg.profiles.iter().find(|p| names_eq(&p.name, ident)))
+            .cloned()
+            .map(Target::Profile)
+            .ok_or_else(|| Error::NotFound(ident.to_string()))
+    }
+
+    pub fn list(&self) -> Result<Vec<ProfileView>> {
+        let reg = self.registry()?;
+        let instances = self.instances_with(&reg);
+        let mut targets = vec![Target::Default];
+        targets.extend(reg.profiles.into_iter().map(Target::Profile));
+        Ok(targets
+            .into_iter()
+            .map(|t| self.view(t, &instances))
+            .collect())
+    }
+
+    fn view(&self, target: Target, instances: &[Instance]) -> ProfileView {
+        let owner = owner_of(&target);
+        let data_dir = self.data_dir(&target);
+        ProfileView {
+            code_dir: self.code_dir(&target),
+            running: instances
+                .iter()
+                .filter(|i| i.owner == owner)
+                .cloned()
+                .collect(),
+            account_id: account::account_id(&data_dir),
+            data_dir,
+            target,
+        }
+    }
+
+    pub fn get(&self, ident: &str) -> Result<ProfileView> {
+        let target = self.resolve(ident)?;
+        let instances = self.instances()?;
+        Ok(self.view(target, &instances))
+    }
+
+    pub fn create(&self, name: &str, opts: CreateOptions) -> Result<Profile> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::EmptyName);
+        }
+        if let Some(c) = &opts.color {
+            validate_color(c)?;
+        }
+        let copy_from = opts
+            .copy_mcp_from
+            .as_deref()
+            .map(|i| self.resolve(i))
+            .transpose()?;
+
+        let _lock = self.store.lock()?;
+        let mut reg = self.registry()?;
+        if names_eq(name, DEFAULT_SLUG) || reg.profiles.iter().any(|p| names_eq(&p.name, name)) {
+            return Err(Error::NameTaken(name.to_string()));
+        }
+        let slug = match &opts.slug {
+            Some(s) => {
+                slug::validate(s)?;
+                s.clone()
+            }
+            None => self.unique_slug(&reg, slug::slugify(name)),
+        };
+        if reg.profiles.iter().any(|p| p.slug == slug) {
+            return Err(Error::SlugTaken(slug));
+        }
+
+        let profile = Profile {
+            slug: slug.clone(),
+            name: name.to_string(),
+            color: opts.color,
+            created_at: Utc::now(),
+            signed_in_at: None,
+        };
+        let target = Target::Profile(profile.clone());
+        let data_dir = self.data_dir(&target);
+        if data_dir.exists() && !opts.adopt {
+            return Err(Error::DataDirExists(data_dir));
+        }
+        fs::create_dir_all(&data_dir).at(&data_dir)?;
+        let code_dir = self.code_dir(&target).expect("profiles have a code dir");
+        fs::create_dir_all(&code_dir).at(&code_dir)?;
+
+        if let Some(src) = copy_from {
+            let from = self.data_dir(&src).join(MCP_CONFIG);
+            if from.is_file() {
+                let to = data_dir.join(MCP_CONFIG);
+                fs::copy(&from, &to).at(&to)?;
+            }
+        }
+
+        reg.profiles.push(profile.clone());
+        self.store.write(REGISTRY, &reg)?;
+        Ok(profile)
+    }
+
+    /// Picks a slug not used by a profile or an existing folder, so a profile
+    /// called "Dev" never lands in another app's `Claude-Dev` folder.
+    fn unique_slug(&self, reg: &Registry, base: Option<String>) -> String {
+        let free = |s: &str| {
+            !reg.profiles.iter().any(|p| p.slug == s)
+                && !self.app_data.join(format!("Claude-{s}")).exists()
+        };
+        let base = base.unwrap_or_else(|| "profile".to_string());
+        if free(&base) {
+            return base;
+        }
+        (2..)
+            .map(|n| {
+                let suffix = format!("-{n}");
+                let keep = slug::MAX_LEN - suffix.len();
+                format!("{}{suffix}", &base[..base.len().min(keep)])
+            })
+            .find(|s| free(s))
+            .expect("infinite candidates")
+    }
+
+    /// Changes the display name only. Paths, sessions and Claude Code
+    /// credentials (keyed by path) are unaffected.
+    pub fn rename(&self, ident: &str, new_name: &str) -> Result<Profile> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err(Error::EmptyName);
+        }
+        let slug = match self.resolve(ident)? {
+            Target::Default => return Err(Error::DefaultImmutable("renamed")),
+            Target::Profile(p) => p.slug,
+        };
+        let _lock = self.store.lock()?;
+        let mut reg = self.registry()?;
+        if names_eq(new_name, DEFAULT_SLUG)
+            || reg
+                .profiles
+                .iter()
+                .any(|p| p.slug != slug && names_eq(&p.name, new_name))
+        {
+            return Err(Error::NameTaken(new_name.to_string()));
+        }
+        let p = reg
+            .profiles
+            .iter_mut()
+            .find(|p| p.slug == slug)
+            .ok_or_else(|| Error::NotFound(ident.to_string()))?;
+        p.name = new_name.to_string();
+        let out = p.clone();
+        self.store.write(REGISTRY, &reg)?;
+        Ok(out)
+    }
+
+    pub fn set_color(&self, ident: &str, color: Option<&str>) -> Result<Profile> {
+        if let Some(c) = color {
+            validate_color(c)?;
+        }
+        self.update_profile(ident, |p| p.color = color.map(str::to_string))
+    }
+
+    fn update_profile(&self, ident: &str, f: impl FnOnce(&mut Profile)) -> Result<Profile> {
+        let slug = match self.resolve(ident)? {
+            Target::Default => return Err(Error::DefaultImmutable("changed")),
+            Target::Profile(p) => p.slug,
+        };
+        let _lock = self.store.lock()?;
+        let mut reg = self.registry()?;
+        let p = reg
+            .profiles
+            .iter_mut()
+            .find(|p| p.slug == slug)
+            .ok_or_else(|| Error::NotFound(ident.to_string()))?;
+        f(p);
+        let out = p.clone();
+        self.store.write(REGISTRY, &reg)?;
+        Ok(out)
+    }
+
+    /// Removes a profile. Refuses while it runs. Data goes to the OS trash
+    /// unless `purge` is set.
+    pub fn delete(&self, ident: &str, purge: bool) -> Result<Profile> {
+        let profile = match self.resolve(ident)? {
+            Target::Default => return Err(Error::DefaultImmutable("deleted")),
+            Target::Profile(p) => p,
+        };
+        let target = Target::Profile(profile.clone());
+        if let Some(i) = self
+            .instances()?
+            .into_iter()
+            .find(|i| i.owner == owner_of(&target))
+        {
+            return Err(Error::Running(profile.name.clone(), i.pid));
+        }
+        let _lock = self.store.lock()?;
+        for dir in [self.data_dir(&target), self.profile_home(&profile.slug)] {
+            if !dir.exists() {
+                continue;
+            }
+            if purge {
+                fs::remove_dir_all(&dir).at(&dir)?;
+            } else {
+                self.platform.trash(&dir)?;
+            }
+        }
+        let mut reg = self.registry()?;
+        reg.profiles.retain(|p| p.slug != profile.slug);
+        self.store.write(REGISTRY, &reg)?;
+        let mut state: State = self.store.read(STATE)?;
+        if state.launches.remove(&profile.slug).is_some() {
+            self.store.write(STATE, &state)?;
+        }
+        Ok(profile)
+    }
+
+    // ---- processes -----------------------------------------------------------
+
+    pub fn instances(&self) -> Result<Vec<Instance>> {
+        Ok(self.instances_with(&self.registry()?))
+    }
+
+    fn instances_with(&self, reg: &Registry) -> Vec<Instance> {
+        let Some(install) = self.install() else {
+            return Vec::new();
+        };
+        let procs = self.platform.processes();
+        let default_dir = self.default_data_dir();
+        let dirs: Vec<(String, PathBuf)> = reg
+            .profiles
+            .iter()
+            .map(|p| (p.slug.clone(), self.data_dir(&Target::Profile(p.clone()))))
+            .collect();
+        let mut out: Vec<Instance> = process::claude_mains(&procs, &install)
+            .map(|(p, dir)| {
+                let owner = match dir {
+                    None => Owner::Default,
+                    Some(d) if paths::same(&d, &default_dir) => Owner::Default,
+                    Some(d) => dirs
+                        .iter()
+                        .find(|(_, pd)| paths::same(&d, pd))
+                        .map(|(s, _)| Owner::Profile(s.clone()))
+                        .unwrap_or(Owner::Unmanaged(d)),
+                };
+                Instance {
+                    owner,
+                    pid: p.pid,
+                    started_at: p.started_at,
+                    reopened_after_update: p.args.iter().any(|a| a == REOPENED_AFTER_UPDATE),
+                }
+            })
+            .collect();
+        out.sort_by_key(|i| (i.started_at, i.pid));
+        out
+    }
+
+    pub fn status(&self) -> Result<Status> {
+        let instances = self.instances()?;
+        let state: State = self.store.read(STATE)?;
+        let suspects = find_suspects(&instances, &state);
+        Ok(Status {
+            install: self.install(),
+            instances,
+            suspects,
+        })
+    }
+
+    /// Starts a profile, or brings it to the front if it is already running.
+    pub fn launch(&self, ident: &str) -> Result<LaunchOutcome> {
+        let target = self.resolve(ident)?;
+        self.launch_target(&target)
+    }
+
+    pub fn launch_target(&self, target: &Target) -> Result<LaunchOutcome> {
+        let install = self.require_install()?;
+        let owner = owner_of(target);
+        let was_running = self.instances()?.iter().any(|i| i.owner == owner);
+        let data_dir = self.data_dir(target);
+        let code_dir = self.code_dir(target);
+        if let Target::Profile(_) = target {
+            fs::create_dir_all(&data_dir).at(&data_dir)?;
+            if let Some(c) = &code_dir {
+                fs::create_dir_all(c).at(c)?;
+            }
+        }
+        let cmd = match target {
+            Target::Default => launch::build(&install, None, None),
+            Target::Profile(_) => launch::build(&install, Some(&data_dir), code_dir.as_deref()),
+        };
+        self.platform.spawn(&cmd)?;
+        if let Target::Profile(p) = target {
+            let _lock = self.store.lock()?;
+            let mut state: State = self.store.read(STATE)?;
+            state.launches.insert(
+                p.slug.clone(),
+                LaunchRecord {
+                    launched_at: self.platform.now(),
+                },
+            );
+            self.store.write(STATE, &state)?;
+        }
+        Ok(if was_running {
+            LaunchOutcome::Focused
+        } else {
+            LaunchOutcome::Started
+        })
+    }
+
+    /// Re-starts an instance that was quit (used after sign-in and by `fix`).
+    pub fn relaunch(&self, instance: &Instance) -> Result<()> {
+        match &instance.owner {
+            Owner::Default => self.launch_target(&Target::Default).map(|_| ()),
+            Owner::Profile(slug) => self.launch(slug).map(|_| ()),
+            Owner::Unmanaged(dir) => {
+                let install = self.require_install()?;
+                self.platform
+                    .spawn(&launch::build(&install, Some(dir), None))
+            }
+        }
+    }
+
+    /// Asks instances to quit and waits up to `timeout`. Returns those still running.
+    pub fn quit_and_wait(
+        &self,
+        instances: &[Instance],
+        timeout: Duration,
+    ) -> Result<Vec<Instance>> {
+        for i in instances {
+            // An instance may exit between listing and quitting; that's fine.
+            let _ = self.platform.quit(i.pid);
+        }
+        let deadline = self.platform.now() + timeout.as_secs();
+        loop {
+            let alive: Vec<u32> = self.platform.processes().iter().map(|p| p.pid).collect();
+            let remaining: Vec<Instance> = instances
+                .iter()
+                .filter(|i| alive.contains(&i.pid))
+                .cloned()
+                .collect();
+            if remaining.is_empty() || self.platform.now() >= deadline {
+                return Ok(remaining);
+            }
+            self.platform.sleep(Duration::from_millis(500));
+        }
+    }
+
+    // ---- sign-in ---------------------------------------------------------------
+
+    /// Claude instances that could receive another profile's sign-in link.
+    pub fn sign_in_blockers(&self, ident: &str) -> Result<(Target, Vec<Instance>)> {
+        let target = self.resolve(ident)?;
+        let owner = owner_of(&target);
+        let others = self
+            .instances()?
+            .into_iter()
+            .filter(|i| i.owner != owner)
+            .collect();
+        Ok((target, others))
+    }
+
+    pub fn account_id(&self, target: &Target) -> Option<String> {
+        account::account_id(&self.data_dir(target))
+    }
+
+    /// Polls until the profile's account changes from `baseline` (sign-in
+    /// finished) or `timeout` passes.
+    pub fn wait_for_sign_in(
+        &self,
+        target: &Target,
+        baseline: Option<&str>,
+        timeout: Duration,
+        mut keep_waiting: impl FnMut() -> bool,
+    ) -> Option<String> {
+        let deadline = self.platform.now() + timeout.as_secs();
+        loop {
+            if let Some(id) = self.account_id(target) {
+                if baseline != Some(id.as_str()) {
+                    return Some(id);
+                }
+            }
+            if self.platform.now() >= deadline || !keep_waiting() {
+                return None;
+            }
+            self.platform.sleep(Duration::from_secs(1));
+        }
+    }
+
+    pub fn mark_signed_in(&self, ident: &str) -> Result<Option<Profile>> {
+        match self.resolve(ident)? {
+            Target::Default => Ok(None),
+            Target::Profile(_) => self
+                .update_profile(ident, |p| p.signed_in_at = Some(Utc::now()))
+                .map(Some),
+        }
+    }
+
+    /// Profiles that were never signed in through `login`.
+    pub fn needs_sign_in(&self, target: &Target) -> bool {
+        match target {
+            Target::Default => false,
+            Target::Profile(p) => p.signed_in_at.is_none() && self.account_id(target).is_none(),
+        }
+    }
+
+    // ---- update relaunch repair -----------------------------------------------
+
+    /// Quits default instances that are really update-relaunched profiles and
+    /// starts those profiles again. Returns the profiles relaunched.
+    pub fn fix(&self, include_possible: bool, timeout: Duration) -> Result<Vec<String>> {
+        let status = self.status()?;
+        let chosen: Vec<&RelaunchSuspect> = status
+            .suspects
+            .iter()
+            .filter(|s| include_possible || s.confidence == Confidence::Certain)
+            .collect();
+        let mut pids: Vec<u32> = chosen.iter().map(|s| s.default_pid).collect();
+        pids.sort_unstable();
+        pids.dedup();
+        let to_quit: Vec<Instance> = status
+            .instances
+            .iter()
+            .filter(|i| pids.contains(&i.pid))
+            .cloned()
+            .collect();
+        let stuck = self.quit_and_wait(&to_quit, timeout)?;
+        if let Some(i) = stuck.first() {
+            return Err(Error::Running(DEFAULT_SLUG.into(), i.pid));
+        }
+        let mut done = Vec::new();
+        for s in chosen {
+            if !done.contains(&s.slug) {
+                self.launch(&s.slug)?;
+                done.push(s.slug.clone());
+            }
+        }
+        Ok(done)
+    }
+}
+
+/// Case-insensitive for every script (names may be "Работа" or "仕事").
+fn names_eq(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn owner_of(target: &Target) -> Owner {
+    match target {
+        Target::Default => Owner::Default,
+        Target::Profile(p) => Owner::Profile(p.slug.clone()),
+    }
+}
+
+fn find_suspects(instances: &[Instance], state: &State) -> Vec<RelaunchSuspect> {
+    let mut out = Vec::new();
+    for (slug, rec) in &state.launches {
+        let running = instances
+            .iter()
+            .any(|i| i.owner == Owner::Profile(slug.clone()));
+        if running {
+            continue;
+        }
+        for d in instances.iter().filter(|i| i.owner == Owner::Default) {
+            if d.started_at < rec.launched_at {
+                continue;
+            }
+            let confidence = if d.reopened_after_update {
+                Confidence::Certain
+            } else if d.started_at - rec.launched_at <= RELAUNCH_WINDOW_SECS {
+                Confidence::Possible
+            } else {
+                continue;
+            };
+            out.push(RelaunchSuspect {
+                slug: slug.clone(),
+                default_pid: d.pid,
+                confidence,
+            });
+        }
+    }
+    out
+}
