@@ -132,7 +132,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Read or change settings (keys: claude-path, window-frames)
+    /// Read or change settings (keys: claude-path, window-frames, tray, shortcuts)
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -594,7 +594,8 @@ fn config(m: &M, action: ConfigAction) -> Res {
             let cfg = m.config()?;
             let all = key.is_none();
             match key.as_deref() {
-                None | Some("claude-path") | Some("window-frames") => {}
+                None | Some("claude-path") => {}
+                Some(k) if cfg.switch(k).is_some() => {}
                 Some(k) => return Err(cpm_core::Error::UnknownConfigKey(k.into()).into()),
             }
             if all || key.as_deref() == Some("claude-path") {
@@ -610,14 +611,13 @@ fn config(m: &M, action: ConfigAction) -> Res {
                         ))
                 );
             }
-            if all || key.as_deref() == Some("window-frames") {
-                let on = cfg.window_frames();
-                let src = if cfg.window_frames.is_some() {
-                    ""
-                } else {
-                    " (default)"
-                };
-                println!("window-frames = {}{src}", if on { "on" } else { "off" });
+            for (k, default) in cpm_core::model::SWITCHES {
+                if all || key.as_deref() == Some(k) {
+                    let stored = cfg.switch(k).flatten();
+                    let on = stored.unwrap_or(default);
+                    let src = if stored.is_some() { "" } else { " (default)" };
+                    println!("{k} = {}{src}", if on { "on" } else { "off" });
+                }
             }
         }
         ConfigAction::Set { key, value } => {

@@ -73,11 +73,44 @@ pub struct Config {
     /// app). Unset means on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_frames: Option<bool>,
+    /// Show the profiles in the menu bar (macOS) or system tray, and keep the app running
+    /// there when its window is closed. Unset means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray: Option<bool>,
+    /// Global keyboard shortcuts that open profile 1 to 9. Unset means off, because they
+    /// can clash with other apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<bool>,
 }
+
+/// The on/off settings: config key, and the value used when unset.
+pub const SWITCHES: [(&str, bool); 3] = [
+    ("window-frames", true),
+    ("tray", true),
+    ("shortcuts", false),
+];
 
 impl Config {
     pub fn window_frames(&self) -> bool {
         self.window_frames.unwrap_or(true)
+    }
+
+    pub fn tray(&self) -> bool {
+        self.tray.unwrap_or(true)
+    }
+
+    pub fn shortcuts(&self) -> bool {
+        self.shortcuts.unwrap_or(false)
+    }
+
+    /// The stored value of an on/off setting (`None` when unset), by config key.
+    pub fn switch(&self, key: &str) -> Option<Option<bool>> {
+        Some(match key {
+            "window-frames" => self.window_frames,
+            "tray" => self.tray,
+            "shortcuts" => self.shortcuts,
+            _ => return None,
+        })
     }
 }
 

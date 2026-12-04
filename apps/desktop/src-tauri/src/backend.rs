@@ -71,6 +71,12 @@ pub struct Settings {
     pub window_frames: bool,
     /// Frames are drawn on macOS only for now.
     pub window_frames_supported: bool,
+    pub tray: bool,
+    /// Where the tray lives, in the OS's own words: "menu bar" or "system tray".
+    pub tray_place: String,
+    pub shortcuts: bool,
+    /// How the global shortcut modifiers are written, e.g. `⌥⌘` (followed by the digit).
+    pub shortcut_label: String,
 }
 
 impl<P: Platform> Backend<P> {
@@ -137,19 +143,46 @@ impl<P: Platform> Backend<P> {
         Ok(Settings {
             window_frames: cfg.window_frames(),
             window_frames_supported: cfg!(target_os = "macos"),
+            tray: cfg.tray(),
+            tray_place: if cfg!(target_os = "macos") {
+                "menu bar"
+            } else {
+                "system tray"
+            }
+            .to_string(),
+            shortcuts: cfg.shortcuts(),
+            shortcut_label: crate::shortcuts::LABEL.to_string(),
+        })
+    }
+
+    pub fn set_switch(&self, key: &str, on: bool) -> R<Settings> {
+        self.m
+            .set_config(key, Some(if on { "on" } else { "off" }))
+            .map_err(e)?;
+        self.settings()
+    }
+
+    pub fn quick_list(&self) -> R<Vec<cpm_core::QuickItem>> {
+        self.m.quick_list().map_err(e)
+    }
+
+    /// What the tray menu shows: whether it's on, whether to show shortcuts, the profiles.
+    pub fn tray_state(&self) -> R<crate::tray::TrayState> {
+        let cfg = self.m.config().map_err(e)?;
+        Ok(crate::tray::TrayState {
+            on: cfg.tray(),
+            shortcuts: cfg.shortcuts(),
+            items: if cfg.tray() {
+                self.quick_list()?
+            } else {
+                Vec::new()
+            },
         })
     }
 
     #[cfg(target_os = "macos")]
     pub fn frame_targets(&self) -> Vec<cpm_core::FrameTarget> {
         self.m.frame_targets().unwrap_or_default()
-    }
-
-    pub fn set_window_frames(&self, on: bool) -> R<Settings> {
-        self.m
-            .set_config("window-frames", Some(if on { "on" } else { "off" }))
-            .map_err(e)?;
-        self.settings()
     }
 
     pub fn suggest_slug(&self, name: &str) -> R<String> {
@@ -340,9 +373,18 @@ mod tests {
     fn window_frames_setting() {
         let b = backend();
         assert!(b.settings().unwrap().window_frames, "on by default");
-        assert!(!b.set_window_frames(false).unwrap().window_frames);
+        assert!(!b.set_switch("window-frames", false).unwrap().window_frames);
         assert!(!b.settings().unwrap().window_frames);
-        assert!(b.set_window_frames(true).unwrap().window_frames);
+        assert!(b.set_switch("window-frames", true).unwrap().window_frames);
+        let s = b.settings().unwrap();
+        assert!(s.tray && !s.shortcuts);
+        assert!(b.set_switch("shortcuts", true).unwrap().shortcuts);
+        assert!(b.set_switch("bogus", true).is_err());
+        let t = b.tray_state().unwrap();
+        assert!(t.on && t.shortcuts);
+        assert_eq!(t.items[0].slug, "default");
+        assert!(!b.set_switch("tray", false).unwrap().tray);
+        assert!(b.tray_state().unwrap().items.is_empty());
     }
 
     #[test]

@@ -40,8 +40,8 @@ Effort: S (days), M (a week or so), L (more). Fit: how well it matches the rules
 | Feature | Use cases | What it does | Effort | Notes |
 |---|---|---|---|---|
 | ✅ **Terminal integration**: `cpm shell work`, `cpm env work`, `cpm run work -- claude` | U5, U1 | Opens a shell (or prints `export CLAUDE_CONFIG_DIR=…`) so the `claude` CLI uses the same account as the Work profile. Competitors explicitly don't do this | S | Core already knows each profile's Code dir (`cpm info`) |
-| **Menu bar / tray quick switcher** | U1–U3 | Profiles listed with colour dot and running state, click to open or show, "New profile…", "Open manager". Works while the main window is closed | M | Was a deferred extra in design.md. Tauri has a tray API on all three OSes |
-| **Global shortcuts** ⌥⌘1…9 | U1–U3 | Open or bring to front profile N from anywhere | S | Opt-in in Settings. Pairs with the tray |
+| ✅ **Menu bar / tray quick switcher** | U1–U3 | Profiles listed with colour dot and running state, click to open or show, "New profile…", "Open manager". Works while the main window is closed | M | Was a deferred extra in design.md. Tauri has a tray API on all three OSes |
+| ✅ **Global shortcuts** ⌥⌘1…9 | U1–U3 | Open or bring to front profile N from anywhere | S | Opt-in in Settings. Pairs with the tray |
 | ✅ **Account note** | U1–U3 | User-entered label such as "me@company.com" or "Client A", shown in the list, tray and frame tag | S | Replaces the meaningless account hash. Must be typed by the user, cpm never reads the email from Claude's files |
 | **Create and sign in in one flow** | all | See [ux-review.md](ux-review.md) #3 | S | |
 
@@ -80,7 +80,7 @@ Effort: S (days), M (a week or so), L (more). Fit: how well it matches the rules
 
 1. UX P1 fixes from [ux-review.md](ux-review.md) (one PR).
 2. ✅ Terminal integration + account note (done 2026-12-04).
-3. Tray + global shortcuts (one PR, adds a Settings dialog).
+3. ✅ Tray + global shortcuts, with a Settings dialog (done 2026-12-04).
 4. Release workflow (phase 6), so people can actually install it.
 5. Windows/Linux parity: sign-in broker, frames, taskbar icon.
 

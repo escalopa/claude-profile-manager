@@ -23,6 +23,22 @@ use crate::store::Store;
 const REGISTRY: &str = "profiles.json";
 const STATE: &str = "state.json";
 const CONFIG: &str = "config.json";
+/// How many profiles get a quick-switch shortcut (1 to 9).
+pub const SHORTCUT_SLOTS: usize = 9;
+
+/// One entry of [`Manager::quick_list`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuickItem {
+    pub slug: String,
+    pub name: String,
+    /// Hex colour without `#`, if the profile has one.
+    pub color: Option<String>,
+    pub note: Option<String>,
+    pub running: bool,
+    /// 1 to 9 for the first nine entries, used by the global shortcuts.
+    pub shortcut: Option<u8>,
+}
+
 /// Longest note a profile can carry, in characters.
 pub const NOTE_MAX: usize = 80;
 
@@ -158,6 +174,8 @@ impl<P: Platform> Manager<P> {
         match key {
             "claude-path" => cfg.claude_path = value.map(PathBuf::from),
             "window-frames" => cfg.window_frames = value.map(parse_on_off).transpose()?,
+            "tray" => cfg.tray = value.map(parse_on_off).transpose()?,
+            "shortcuts" => cfg.shortcuts = value.map(parse_on_off).transpose()?,
             other => return Err(Error::UnknownConfigKey(other.to_string())),
         }
         self.store.write(CONFIG, &cfg)?;
@@ -186,6 +204,38 @@ impl<P: Platform> Manager<P> {
                     color: color.to_string(),
                     label: p.name.clone(),
                 })
+            })
+            .collect())
+    }
+
+    /// Profiles in list order for quick switching (tray menu, global shortcuts): the
+    /// default first, then each profile. The first [`SHORTCUT_SLOTS`] get a shortcut number.
+    /// Cheap enough to poll: reads no account data.
+    pub fn quick_list(&self) -> Result<Vec<QuickItem>> {
+        let reg = self.registry()?;
+        let instances = self.instances_with(&reg);
+        let mut targets = vec![Target::Default];
+        targets.extend(reg.profiles.into_iter().map(Target::Profile));
+        Ok(targets
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let owner = owner_of(&t);
+                let (color, note) = match &t {
+                    Target::Profile(p) => (
+                        p.color.as_deref().and_then(color_hex).map(str::to_string),
+                        p.note.clone(),
+                    ),
+                    Target::Default => (None, None),
+                };
+                QuickItem {
+                    slug: t.slug().to_string(),
+                    name: t.display_name().to_string(),
+                    color,
+                    note,
+                    running: instances.iter().any(|x| x.owner == owner),
+                    shortcut: (i < SHORTCUT_SLOTS).then(|| i as u8 + 1),
+                }
             })
             .collect())
     }

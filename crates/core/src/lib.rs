@@ -20,7 +20,9 @@ pub mod store;
 pub mod terminal;
 
 pub use error::{Error, Result};
-pub use manager::{CreateOptions, FrameTarget, LaunchOutcome, Manager, ProfileView, Status};
+pub use manager::{
+    CreateOptions, FrameTarget, LaunchOutcome, Manager, ProfileView, QuickItem, Status,
+};
 pub use model::{Profile, Target};
 pub use platform::system::SystemPlatform;
 pub use platform::Platform;

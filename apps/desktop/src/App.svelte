@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import Modal from "./lib/Modal.svelte";
   import SignIn from "./lib/SignIn.svelte";
   import ColorPicker from "./lib/ColorPicker.svelte";
@@ -11,6 +12,7 @@
     type Check,
     type ProfileRow,
     type Settings,
+    type SettingKey,
     type StatusView,
   } from "./lib/api";
 
@@ -27,6 +29,7 @@
     | { kind: "delete"; row: ProfileRow }
     | { kind: "signin"; ident: string; name: string; note: string | null }
     | { kind: "doctor"; checks: Check[] | null }
+    | { kind: "settings" }
     | null;
   let dialog: Dialog = $state(null);
 
@@ -60,16 +63,20 @@
   }
 
   let settings = $state<Settings | null>(null);
-  let showFramesInfo = $state(false);
+  // Which setting's explanation is open in the Settings dialog.
+  let infoOpen: SettingKey | null = $state(null);
   let timer: ReturnType<typeof setInterval> | undefined;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let unlisten: UnlistenFn[] = [];
 
-  async function toggleFrames(e: Event) {
-    const on = (e.currentTarget as HTMLInputElement).checked;
+  async function toggleSetting(key: SettingKey, e: Event) {
+    const box = e.currentTarget as HTMLInputElement;
     try {
-      settings = await api.setWindowFrames(on);
+      settings = await api.setSetting(key, box.checked);
     } catch (err) {
+      box.checked = !box.checked;
       show(errText(err), "error");
+      settings = await api.settings();
     }
   }
 
@@ -82,11 +89,17 @@
     }
   }
 
-  onMount(() => {
+  onMount(async () => {
     refresh();
     timer = setInterval(refresh, 2500);
+    // From the tray menu.
+    unlisten.push(await listen("new-profile", () => openCreate()));
+    unlisten.push(await listen<string>("app-error", (e) => show(e.payload, "error")));
   });
-  onDestroy(() => clearInterval(timer));
+  onDestroy(() => {
+    clearInterval(timer);
+    unlisten.forEach((u) => u());
+  });
 
   function show(msg: string, kind: "info" | "error" = "info") {
     toast = msg;
@@ -214,7 +227,7 @@
       <p class="muted sub">Each profile is a separate Claude with its own account, settings and data.</p>
     </div>
     <div class="row">
-      <button onclick={openDoctor}>Diagnostics</button>
+      <button onclick={() => ((infoOpen = null), (dialog = { kind: "settings" }))}>Settings</button>
       <button class="primary" onclick={openCreate}>New profile</button>
     </div>
   </header>
@@ -244,7 +257,7 @@
     <p class="muted">Loading…</p>
   {:else}
     <ul class="list">
-      {#each profiles as row (slugOf(row.target))}
+      {#each profiles as row, i (slugOf(row.target))}
         {@const slug = slugOf(row.target)}
         {@const running = row.running.length > 0}
         <li class="card">
@@ -253,6 +266,9 @@
             <div class="name">
               {nameOf(row.target)}
               {#if row.target.kind === "default"}<span class="tag">your normal Claude</span>{/if}
+              {#if settings?.shortcuts && i < 9}
+                <kbd title="Opens this profile from anywhere">{settings.shortcut_label}{i + 1}</kbd>
+              {/if}
             </div>
             <div class="meta muted">
               {#if running}<span class="pill on">Running</span>{/if}
@@ -299,42 +315,29 @@
     {#if profiles.length === 1}
       <p class="muted empty">No profiles yet. Create one for each extra Claude account.</p>
     {/if}
-    {#if settings}
-      <div class="setting">
-        <label class="check">
-          <input
-            type="checkbox"
-            checked={settings.window_frames && settings.window_frames_supported}
-            disabled={!settings.window_frames_supported}
-            onchange={toggleFrames}
-          />
-          Show each profile's colour around its Claude windows
-        </label>
-        <button
-          class="info-btn"
-          type="button"
-          aria-label="About this setting"
-          aria-expanded={showFramesInfo}
-          onclick={() => (showFramesInfo = !showFramesInfo)}>i</button
-        >
-      </div>
-      {#if showFramesInfo}
-        <p class="muted hint">
-          {#if settings.window_frames_supported}
-            Draws a thin border and a name tag in the profile's colour around its Claude windows. Profiles without a
-            colour are not framed, and frames only show while this app is running. Claude itself is not changed.
-          {:else}
-            Available on macOS only for now.
-          {/if}
-        </p>
-      {/if}
-    {/if}
   {/if}
 
   {#if toast}
     <div class="toast" class:error={toastKind === "error"} role="status">{toast}</div>
   {/if}
 </main>
+
+  {#snippet setting(key: SettingKey, on: boolean, label: string, info: string, disabled = false)}
+    <div class="setting">
+      <label class="check">
+        <input type="checkbox" checked={on && !disabled} {disabled} onchange={(e) => toggleSetting(key, e)} />
+        {label}
+      </label>
+      <button
+        class="info-btn"
+        type="button"
+        aria-label="About this setting"
+        aria-expanded={infoOpen === key}
+        onclick={() => (infoOpen = infoOpen === key ? null : key)}>i</button
+      >
+    </div>
+    {#if infoOpen === key}<p class="muted hint">{info}</p>{/if}
+  {/snippet}
 
 {#if dialog?.kind === "create"}
   <Modal title="New profile" onclose={() => (dialog = null)}>
@@ -422,6 +425,35 @@
       refresh();
     }}
   />
+{:else if dialog?.kind === "settings" && settings}
+  {@const s = settings}
+  <Modal title="Settings" onclose={() => (dialog = null)}>
+    {@render setting(
+      "tray",
+      s.tray,
+      `Show profiles in the ${s.tray_place}`,
+      `Open any profile from the ${s.tray_place} with one click. Closing this window keeps the app running there, so shortcuts and colour frames keep working. Choose Quit in that menu to stop it.`,
+    )}
+    {@render setting(
+      "shortcuts",
+      s.shortcuts,
+      `Keyboard shortcuts ${s.shortcut_label}1 to ${s.shortcut_label}9`,
+      "Press them anywhere to open or bring forward profile 1 to 9, in the order of the list. The default profile is 1. They work while this app is running.",
+    )}
+    {@render setting(
+      "window-frames",
+      s.window_frames,
+      "Show each profile's colour around its Claude windows",
+      s.window_frames_supported
+        ? "Draws a thin border and a name tag in the profile's colour around its Claude windows. Profiles without a colour are not framed, and frames only show while this app is running. Claude itself is not changed."
+        : "Available on macOS only for now.",
+      !s.window_frames_supported,
+    )}
+    {#snippet actions()}
+      <button onclick={openDoctor}>Run diagnostics…</button>
+      <button class="primary" onclick={() => (dialog = null)}>Done</button>
+    {/snippet}
+  </Modal>
 {:else if dialog?.kind === "doctor"}
   <Modal title="Diagnostics" onclose={() => (dialog = null)}>
     {#if !dialog.checks}
@@ -633,6 +665,14 @@
   }
   .setting label.check {
     margin: 0;
+  }
+  kbd {
+    font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: 2px 5px;
   }
   .info-btn {
     width: 20px;

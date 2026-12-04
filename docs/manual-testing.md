@@ -44,6 +44,9 @@ Use two different Claude accounts, called **A** and **B** below.
 | D11 | (macOS) Give a running profile a colour, bring its window forward | A border and name tag in that colour follow the window when moved, resized, minimised, or covered by another app |
 | D12 | Untick **Show each profile's colour…**, or `cpm config set window-frames off` | Frames disappear within ~2 s, ticking it again brings them back |
 | D13 | ⋯ → **Copy terminal setup**, paste into a terminal, run `claude` | Toast confirms the copy, `claude` uses that profile's account |
+| D14 | Settings → **Show profiles in the menu bar** on, open the menu bar / tray menu | Every profile with its colour, filled dot for running ones. Clicking one opens it. **New profile…** opens the window with the create dialog |
+| D15 | Close the window with the tray on | App keeps running in the tray. Clicking the Dock icon (macOS) or **Open Claude Profiles** brings the window back. **Quit** exits |
+| D16 | Settings → **Keyboard shortcuts** on, press ⌥⌘2 (Ctrl+Alt+2) in another app | Profile 2 opens or comes forward. Rows show the shortcut, the tray menu lists it |
 
 ## macOS
 

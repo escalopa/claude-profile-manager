@@ -17,7 +17,7 @@ make the two main jobs obvious and keep the rest one click away.
 ## Findings
 
 Priority: **P1** = confusing or slows the main job, **P2** = noise, **P3** = polish.
-Status: all four P1s (#1–#4) are done (2026-12-04).
+Status: all four P1s (#1–#4) are done, and so are #8, #9 and #13 (Settings dialog, diagnostics moved into it, shortcuts) (2026-12-04).
 
 | # | Where | What a user sees today | Why it hurts | Suggestion | P |
 |---|---|---|---|---|---|

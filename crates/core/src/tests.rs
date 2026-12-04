@@ -548,3 +548,41 @@ fn terminal_env_points_at_the_profiles_code_dir() {
     assert_eq!(d.unset, vec!["CLAUDE_CONFIG_DIR"]);
     assert!(m.terminal_env("nope").is_err());
 }
+
+#[test]
+fn quick_list_orders_and_numbers_profiles() {
+    let m = mgr();
+    for i in 0..10 {
+        create(&m, &format!("P{i}"));
+    }
+    m.set_color("p0", Some("blue")).unwrap();
+    m.set_note("p0", Some("me@corp.com")).unwrap();
+    let q = m.quick_list().unwrap();
+    assert_eq!(q.len(), 11);
+    assert_eq!(q[0].slug, "default");
+    assert_eq!(q[0].shortcut, Some(1));
+    assert_eq!(q[1].slug, "p0");
+    assert_eq!(q[1].color.as_deref(), Some("4a7bd0"));
+    assert_eq!(q[1].note.as_deref(), Some("me@corp.com"));
+    assert_eq!(q[8].shortcut, Some(9));
+    assert_eq!(q[9].shortcut, None);
+    assert!(q.iter().all(|i| !i.running));
+}
+
+#[test]
+fn tray_and_shortcut_settings() {
+    let m = mgr();
+    let c = m.config().unwrap();
+    assert!(c.tray());
+    assert!(!c.shortcuts());
+    let c = m.set_config("shortcuts", Some("on")).unwrap();
+    assert!(c.shortcuts());
+    assert_eq!(c.switch("shortcuts"), Some(Some(true)));
+    let c = m.set_config("tray", Some("off")).unwrap();
+    assert!(!c.tray());
+    assert_eq!(
+        m.set_config("tray", None).unwrap().switch("tray"),
+        Some(None)
+    );
+    assert_eq!(c.switch("nope"), None);
+}

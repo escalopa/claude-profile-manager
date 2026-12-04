@@ -43,7 +43,9 @@ pub enum Error {
     #[error("could not move {path} to the trash: {reason}")]
     Trash { path: PathBuf, reason: String },
 
-    #[error("unsupported config key '{0}' (supported: claude-path, window-frames)")]
+    #[error(
+        "unsupported config key '{0}' (supported: claude-path, window-frames, tray, shortcuts)"
+    )]
     UnknownConfigKey(String),
 
     #[error("invalid value '{value}' for {key} (expected {expected})")]
