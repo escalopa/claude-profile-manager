@@ -140,6 +140,7 @@ impl<P: Platform> Backend<P> {
         })
     }
 
+    #[cfg(target_os = "macos")]
     pub fn frame_targets(&self) -> Vec<cpm_core::FrameTarget> {
         self.m.frame_targets().unwrap_or_default()
     }
