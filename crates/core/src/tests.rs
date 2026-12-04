@@ -600,6 +600,13 @@ fn coloured(m: &Manager<FakePlatform>, name: &str, color: &str) -> crate::Profil
     .unwrap()
 }
 
+/// The bundle the first launch opened with `open -a`.
+fn opened_app(m: &Manager<FakePlatform>) -> std::path::PathBuf {
+    let args = arg_strings(m);
+    let i = args[0].iter().position(|a| a == "-a").unwrap();
+    args[0][i + 1].clone().into()
+}
+
 #[test]
 fn dock_icons_are_off_by_default() {
     let m = mgr();
@@ -608,10 +615,10 @@ fn dock_icons_are_off_by_default() {
     coloured(&m, "Work", "blue");
     m.launch("work").unwrap();
     assert!(m.platform().clones().is_empty());
-    let args = arg_strings(&m);
-    assert!(args[0]
-        .iter()
-        .any(|a| a.ends_with("Applications/Claude.app")));
+    assert!(crate::paths::same(
+        &opened_app(&m),
+        &m.platform().detect_claude().unwrap().path
+    ));
 }
 
 #[test]
@@ -629,7 +636,7 @@ fn mac_runs_a_coloured_copy_and_refreshes_it_after_updates() {
     assert_eq!(fake.clones(), vec![app.clone()]);
     assert_eq!(fake.icons(), vec![(app.clone(), dock.join("icon.png"))]);
     // Launched from the copy, and recognised as the profile.
-    assert!(arg_strings(&m)[0].contains(&app.to_string_lossy().into_owned()));
+    assert!(crate::paths::same(&opened_app(&m), &app));
     let inst = m.instances().unwrap();
     assert_eq!(inst[0].owner, Owner::Profile("work".into()));
     assert_eq!(inst[0].app.as_deref(), Some("work"));
@@ -696,6 +703,25 @@ fn mac_copy_without_its_profile_is_a_certain_relaunch() {
     assert_eq!(status.suspects[0].slug, "work");
     assert_eq!(status.suspects[0].default_pid, lost);
     assert_eq!(status.suspects[0].confidence, Confidence::Certain);
+}
+
+#[test]
+fn copies_are_recognised_whatever_the_case() {
+    // Windows normalises paths to lowercase before comparing.
+    let m = mgr();
+    let dock = m.home().join("profiles").join("work").join("dock");
+    let lower = dock
+        .join("claude work.app")
+        .join("contents")
+        .join("macos")
+        .join("Claude");
+    assert_eq!(m.app_of(&lower).as_deref(), Some("work"));
+    let other = dock
+        .join("Claude Work.app")
+        .join("Contents")
+        .join("Resources")
+        .join("Claude");
+    assert_eq!(m.app_of(&other), None);
 }
 
 #[test]

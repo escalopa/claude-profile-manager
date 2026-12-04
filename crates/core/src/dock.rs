@@ -101,12 +101,13 @@ impl<P: Platform> Manager<P> {
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
         match parts.as_slice() {
+            // `normalize` lowercases on Windows, so compare without case.
             [slug, dir, app, c, m, file]
-                if dir == DIR
-                    && app.ends_with(".app")
-                    && c == "Contents"
-                    && m == "MacOS"
-                    && file == "Claude" =>
+                if dir.eq_ignore_ascii_case(DIR)
+                    && app.to_ascii_lowercase().ends_with(".app")
+                    && c.eq_ignore_ascii_case("Contents")
+                    && m.eq_ignore_ascii_case("MacOS")
+                    && file.eq_ignore_ascii_case("Claude") =>
             {
                 Some(slug.clone())
             }
