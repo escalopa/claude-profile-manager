@@ -23,6 +23,24 @@ use crate::store::Store;
 const REGISTRY: &str = "profiles.json";
 const STATE: &str = "state.json";
 const CONFIG: &str = "config.json";
+/// How many profiles get a quick-switch shortcut (1 to 9).
+pub const SHORTCUT_SLOTS: usize = 9;
+
+/// One entry of [`Manager::quick_list`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuickItem {
+    pub slug: String,
+    pub name: String,
+    /// Hex colour without `#`, if the profile has one.
+    pub color: Option<String>,
+    pub note: Option<String>,
+    pub running: bool,
+    /// 1 to 9 for the first nine entries, used by the global shortcuts.
+    pub shortcut: Option<u8>,
+}
+
+/// Longest note a profile can carry, in characters.
+pub const NOTE_MAX: usize = 80;
 
 /// Overrides Claude detection, mainly for tests.
 pub const ENV_CLAUDE_PATH: &str = "CPM_CLAUDE_PATH";
@@ -96,8 +114,8 @@ pub enum LaunchOutcome {
 }
 
 pub struct Manager<P: Platform> {
-    platform: P,
-    store: Store,
+    pub(crate) platform: P,
+    pub(crate) store: Store,
     app_data: PathBuf,
 }
 
@@ -140,7 +158,7 @@ impl<P: Platform> Manager<P> {
         }
     }
 
-    fn profile_home(&self, slug: &str) -> PathBuf {
+    pub(crate) fn profile_home(&self, slug: &str) -> PathBuf {
         self.store.dir().join("profiles").join(slug)
     }
 
@@ -156,9 +174,16 @@ impl<P: Platform> Manager<P> {
         match key {
             "claude-path" => cfg.claude_path = value.map(PathBuf::from),
             "window-frames" => cfg.window_frames = value.map(parse_on_off).transpose()?,
+            "tray" => cfg.tray = value.map(parse_on_off).transpose()?,
+            "shortcuts" => cfg.shortcuts = value.map(parse_on_off).transpose()?,
+            "dock-icons" => cfg.dock_icons = value.map(parse_on_off).transpose()?,
             other => return Err(Error::UnknownConfigKey(other.to_string())),
         }
         self.store.write(CONFIG, &cfg)?;
+        drop(_lock);
+        if key == "dock-icons" {
+            let _ = self.refresh_dock();
+        }
         Ok(cfg)
     }
 
@@ -188,6 +213,38 @@ impl<P: Platform> Manager<P> {
             .collect())
     }
 
+    /// Profiles in list order for quick switching (tray menu, global shortcuts): the
+    /// default first, then each profile. The first [`SHORTCUT_SLOTS`] get a shortcut number.
+    /// Cheap enough to poll: reads no account data.
+    pub fn quick_list(&self) -> Result<Vec<QuickItem>> {
+        let reg = self.registry()?;
+        let instances = self.instances_with(&reg);
+        let mut targets = vec![Target::Default];
+        targets.extend(reg.profiles.into_iter().map(Target::Profile));
+        Ok(targets
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let owner = owner_of(&t);
+                let (color, note) = match &t {
+                    Target::Profile(p) => (
+                        p.color.as_deref().and_then(color_hex).map(str::to_string),
+                        p.note.clone(),
+                    ),
+                    Target::Default => (None, None),
+                };
+                QuickItem {
+                    slug: t.slug().to_string(),
+                    name: t.display_name().to_string(),
+                    color,
+                    note,
+                    running: instances.iter().any(|x| x.owner == owner),
+                    shortcut: (i < SHORTCUT_SLOTS).then(|| i as u8 + 1),
+                }
+            })
+            .collect())
+    }
+
     /// `CPM_CLAUDE_PATH` > `claude-path` setting > auto-detection.
     pub fn install(&self) -> Option<ClaudeInstall> {
         if let Some(p) = std::env::var_os(ENV_CLAUDE_PATH).filter(|v| !v.is_empty()) {
@@ -205,7 +262,7 @@ impl<P: Platform> Manager<P> {
 
     // ---- registry ------------------------------------------------------------
 
-    fn registry(&self) -> Result<Registry> {
+    pub(crate) fn registry(&self) -> Result<Registry> {
         self.store.read(REGISTRY)
     }
 
@@ -294,6 +351,7 @@ impl<P: Platform> Manager<P> {
             name: name.to_string(),
             color: opts.color,
             created_at: Utc::now(),
+            note: None,
             signed_in_at: None,
         };
         let target = Target::Profile(profile.clone());
@@ -315,6 +373,8 @@ impl<P: Platform> Manager<P> {
 
         reg.profiles.push(profile.clone());
         self.store.write(REGISTRY, &reg)?;
+        drop(_lock);
+        let _ = self.refresh_dock();
         Ok(profile)
     }
 
@@ -378,6 +438,8 @@ impl<P: Platform> Manager<P> {
         p.name = new_name.to_string();
         let out = p.clone();
         self.store.write(REGISTRY, &reg)?;
+        drop(_lock);
+        let _ = self.refresh_dock();
         Ok(out)
     }
 
@@ -386,6 +448,17 @@ impl<P: Platform> Manager<P> {
             validate_color(c)?;
         }
         self.update_profile(ident, |p| p.color = color.map(str::to_string))
+    }
+
+    /// Sets the user's own label for a profile, such as the account's email. Empty clears it.
+    pub fn set_note(&self, ident: &str, note: Option<&str>) -> Result<Profile> {
+        let note = note.map(str::trim).filter(|n| !n.is_empty());
+        if let Some(n) = note {
+            if n.chars().count() > NOTE_MAX {
+                return Err(Error::NoteTooLong(NOTE_MAX));
+            }
+        }
+        self.update_profile(ident, |p| p.note = note.map(str::to_string))
     }
 
     fn update_profile(&self, ident: &str, f: impl FnOnce(&mut Profile)) -> Result<Profile> {
@@ -403,6 +476,9 @@ impl<P: Platform> Manager<P> {
         f(p);
         let out = p.clone();
         self.store.write(REGISTRY, &reg)?;
+        drop(_lock);
+        // A new colour needs new icons.
+        let _ = self.refresh_dock();
         Ok(out)
     }
 
@@ -414,10 +490,11 @@ impl<P: Platform> Manager<P> {
             Target::Profile(p) => p,
         };
         let target = Target::Profile(profile.clone());
+        // Includes its coloured copy of Claude running without the profile (macOS).
         if let Some(i) = self
             .instances()?
             .into_iter()
-            .find(|i| i.owner == owner_of(&target))
+            .find(|i| i.owner == owner_of(&target) || i.app.as_ref() == Some(&profile.slug))
         {
             return Err(Error::Running(profile.name.clone(), i.pid));
         }
@@ -439,6 +516,8 @@ impl<P: Platform> Manager<P> {
         if state.launches.remove(&profile.slug).is_some() {
             self.store.write(STATE, &state)?;
         }
+        drop(_lock);
+        let _ = self.refresh_dock();
         Ok(profile)
     }
 
@@ -448,7 +527,7 @@ impl<P: Platform> Manager<P> {
         Ok(self.instances_with(&self.registry()?))
     }
 
-    fn instances_with(&self, reg: &Registry) -> Vec<Instance> {
+    pub(crate) fn instances_with(&self, reg: &Registry) -> Vec<Instance> {
         let Some(install) = self.install() else {
             return Vec::new();
         };
@@ -459,7 +538,8 @@ impl<P: Platform> Manager<P> {
             .iter()
             .map(|p| (p.slug.clone(), self.data_dir(&Target::Profile(p.clone()))))
             .collect();
-        let mut out: Vec<Instance> = process::claude_mains(&procs, &install)
+        let owns = |e: &Path| install.owns_executable(e) || self.app_of(e).is_some();
+        let mut out: Vec<Instance> = process::claude_mains(&procs, owns)
             .map(|(p, dir)| {
                 let owner = match dir {
                     None => Owner::Default,
@@ -475,6 +555,7 @@ impl<P: Platform> Manager<P> {
                     pid: p.pid,
                     started_at: p.started_at,
                     reopened_after_update: p.args.iter().any(|a| a == REOPENED_AFTER_UPDATE),
+                    app: p.exe.as_deref().and_then(|e| self.app_of(e)),
                 }
             })
             .collect();
@@ -491,6 +572,21 @@ impl<P: Platform> Manager<P> {
             instances,
             suspects,
         })
+    }
+
+    /// The environment that points a terminal (and the `claude` CLI) at a profile's
+    /// Claude Code account.
+    pub fn terminal_env(&self, ident: &str) -> Result<crate::terminal::TerminalEnv> {
+        let target = self.resolve(ident)?;
+        let code_dir = self.code_dir(&target);
+        if let Some(dir) = &code_dir {
+            // Profiles made before their first launch may not have it yet.
+            fs::create_dir_all(dir).at(dir)?;
+        }
+        Ok(crate::terminal::TerminalEnv::new(
+            target.slug(),
+            code_dir.as_deref().map(|d| d.as_os_str()),
+        ))
     }
 
     /// Starts a profile, or brings it to the front if it is already running.
@@ -511,10 +607,15 @@ impl<P: Platform> Manager<P> {
                 fs::create_dir_all(c).at(c)?;
             }
         }
-        let cmd = match target {
-            Target::Default => launch::build(&install, None, None),
-            Target::Profile(_) => launch::build(&install, Some(&data_dir), code_dir.as_deref()),
+        let dock = self.dock_launch(target, &install, was_running)?;
+        let mut cmd = match target {
+            Target::Default => launch::build(&dock.install, None, None),
+            Target::Profile(_) => {
+                launch::build(&dock.install, Some(&data_dir), code_dir.as_deref())
+            }
         };
+        cmd.args.extend(dock.args);
+        cmd.env.extend(dock.env);
         self.platform.spawn(&cmd)?;
         if let Target::Profile(p) = target {
             let _lock = self.store.lock()?;
@@ -656,6 +757,17 @@ fn owner_of(target: &Target) -> Owner {
 
 fn find_suspects(instances: &[Instance], state: &State) -> Vec<RelaunchSuspect> {
     let mut out = Vec::new();
+    // A profile's own copy of Claude running without its profile can only be an update
+    // relaunch (macOS coloured Dock icons).
+    for d in instances.iter().filter(|i| i.owner == Owner::Default) {
+        if let Some(slug) = &d.app {
+            out.push(RelaunchSuspect {
+                slug: slug.clone(),
+                default_pid: d.pid,
+                confidence: Confidence::Certain,
+            });
+        }
+    }
     for (slug, rec) in &state.launches {
         let running = instances
             .iter()
@@ -663,7 +775,10 @@ fn find_suspects(instances: &[Instance], state: &State) -> Vec<RelaunchSuspect> 
         if running {
             continue;
         }
-        for d in instances.iter().filter(|i| i.owner == Owner::Default) {
+        for d in instances
+            .iter()
+            .filter(|i| i.owner == Owner::Default && i.app.is_none())
+        {
             if d.started_at < rec.launched_at {
                 continue;
             }

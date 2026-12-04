@@ -1,11 +1,13 @@
 //! Recognises Claude Desktop main processes and which data dir each uses.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::launch::DATA_DIR_FLAG;
-use crate::platform::{ClaudeInstall, ProcInfo};
+#[cfg(test)]
+use crate::platform::ClaudeInstall;
+use crate::platform::ProcInfo;
 
 /// Present in argv when Claude relaunches itself after installing an update.
 pub const REOPENED_AFTER_UPDATE: &str = "--reopened-after-update";
@@ -27,6 +29,10 @@ pub struct Instance {
     /// Unix seconds.
     pub started_at: u64,
     pub reopened_after_update: bool,
+    /// The profile whose coloured copy of Claude this runs from (macOS Dock icons), even
+    /// when it lost its `--user-data-dir` in an update relaunch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
 }
 
 /// The value of `--user-data-dir`, in either `--flag=value` or `--flag value` form.
@@ -49,15 +55,16 @@ pub fn is_helper(args: &[String]) -> bool {
     args.iter().any(|a| a.starts_with("--type="))
 }
 
-/// Claude main processes of `install`, with their data dir (None = default).
+/// Claude main processes (executables accepted by `owns`), with their data dir
+/// (None = default).
 pub fn claude_mains<'a>(
     procs: &'a [ProcInfo],
-    install: &'a ClaudeInstall,
+    owns: impl Fn(&Path) -> bool + 'a,
 ) -> impl Iterator<Item = (&'a ProcInfo, Option<PathBuf>)> + 'a {
     procs
         .iter()
         .filter(|p| !is_helper(&p.args))
-        .filter(|p| p.exe.as_deref().is_some_and(|e| install.owns_executable(e)))
+        .filter(move |p| p.exe.as_deref().is_some_and(&owns))
         .map(|p| (p, data_dir_arg(&p.args)))
 }
 
@@ -110,7 +117,7 @@ mod tests {
             // Claude Code CLI: same file name, different binary. Must be ignored.
             p(4, "/home/u/.local/bin/claude", &["claude"]),
         ];
-        let got: Vec<_> = claude_mains(&procs, &install)
+        let got: Vec<_> = claude_mains(&procs, |e| install.owns_executable(e))
             .map(|(p, d)| (p.pid, d))
             .collect();
         assert_eq!(got, vec![(1, None), (3, Some("/d".into()))]);

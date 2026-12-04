@@ -6,15 +6,18 @@
 mod backend;
 #[cfg(target_os = "macos")]
 mod frames;
+mod shortcuts;
+mod tray;
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use backend::{Backend, ProfileRow, Settings, SignInResult, StatusView, R};
 use cpm_core::doctor::Check;
 use cpm_core::manager::LaunchOutcome;
 use cpm_core::{Profile, SystemPlatform};
-use tauri::{Manager as _, RunEvent, State};
+use tauri::{AppHandle, Manager as _, RunEvent, State, WindowEvent};
 
 type B = Arc<Backend<SystemPlatform>>;
 
@@ -50,11 +53,26 @@ async fn get_settings(b: State<'_, B>) -> R<Settings> {
     blocking(&b, |b| b.settings()).await
 }
 
+/// Turns an on/off setting (`window-frames`, `tray`, `shortcuts`) on or off and applies it now.
 #[tauri::command]
-async fn set_window_frames(b: State<'_, B>, on: bool) -> R<Settings> {
-    let s = blocking(&b, move |b| b.set_window_frames(on)).await?;
-    #[cfg(target_os = "macos")]
-    frames::REFRESH.store(true, std::sync::atomic::Ordering::Relaxed);
+async fn set_setting(app: AppHandle, b: State<'_, B>, key: String, on: bool) -> R<Settings> {
+    let k = key.clone();
+    let s = blocking(&b, move |b| b.set_switch(&k, on)).await?;
+    match key.as_str() {
+        #[cfg(target_os = "macos")]
+        "window-frames" => frames::REFRESH.store(true, Ordering::Relaxed),
+        "tray" => tray::REFRESH.store(true, Ordering::Relaxed),
+        "shortcuts" => {
+            if let Err(err) = shortcuts::sync(&app, on) {
+                // Keep the stored setting in line with what actually works.
+                blocking(&b, move |b| b.set_switch("shortcuts", false)).await?;
+                return Err(err);
+            }
+            // The menu shows the shortcuts next to each profile.
+            tray::REFRESH.store(true, Ordering::Relaxed);
+        }
+        _ => {}
+    }
     Ok(s)
 }
 
@@ -71,6 +89,16 @@ async fn rename_profile(b: State<'_, B>, ident: String, new_name: String) -> R<P
 #[tauri::command]
 async fn set_color(b: State<'_, B>, ident: String, color: Option<String>) -> R<Profile> {
     blocking(&b, move |b| b.set_color(&ident, color.as_deref())).await
+}
+
+#[tauri::command]
+async fn set_note(b: State<'_, B>, ident: String, note: Option<String>) -> R<Profile> {
+    blocking(&b, move |b| b.set_note(&ident, note.as_deref())).await
+}
+
+#[tauri::command]
+async fn terminal_setup(b: State<'_, B>, ident: String) -> R<String> {
+    blocking(&b, move |b| b.terminal_setup(&ident)).await
 }
 
 #[tauri::command]
@@ -159,23 +187,46 @@ fn main() {
         }
     };
     let backend: B = Arc::new(Backend::new(manager));
-    #[cfg(target_os = "macos")]
-    let for_frames = Arc::clone(&backend);
+    let for_setup = Arc::clone(&backend);
     let app = tauri::Builder::default()
+        .plugin(shortcuts::plugin())
         .manage::<B>(backend)
-        .setup(move |_app| {
+        .setup(move |app| {
+            let handle = app.handle().clone();
             #[cfg(target_os = "macos")]
-            frames::start(_app.handle().clone(), for_frames);
+            frames::start(handle.clone(), Arc::clone(&for_setup));
+            tray::start(handle.clone(), Arc::clone(&for_setup));
+            if for_setup.settings().map(|s| s.shortcuts).unwrap_or(false) {
+                if let Err(e) = shortcuts::sync(&handle, true) {
+                    eprintln!("shortcuts: {e}");
+                }
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // With the tray on, closing the window keeps the app (tray, shortcuts, frames) running.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let tray_on = window
+                    .state::<B>()
+                    .settings()
+                    .map(|s| s.tray)
+                    .unwrap_or(false);
+                if tray_on {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             list_profiles,
             create_profile,
             suggest_slug,
             get_settings,
-            set_window_frames,
+            set_setting,
             rename_profile,
             set_color,
+            set_note,
+            terminal_setup,
             delete_profile,
             launch_profile,
             get_status,
@@ -190,9 +241,14 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("failed to start the app");
-    app.run(|handle, event| {
-        if let RunEvent::Exit = event {
-            handle.state::<B>().cancel_all();
-        }
+    app.run(|handle, event| match event {
+        RunEvent::Exit => handle.state::<B>().cancel_all(),
+        // Clicking the Dock icon while the window is hidden brings it back.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => tray::show_main(handle),
+        _ => {}
     });
 }

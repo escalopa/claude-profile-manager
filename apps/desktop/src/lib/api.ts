@@ -8,6 +8,7 @@ export type ProfileTarget =
       slug: string;
       name: string;
       color?: string | null;
+      note?: string | null;
       created_at: string;
       signed_in_at: string | null;
     };
@@ -54,7 +55,16 @@ export interface StatusView {
 export interface Settings {
   window_frames: boolean;
   window_frames_supported: boolean;
+  tray: boolean;
+  tray_place: string;
+  shortcuts: boolean;
+  shortcut_label: string;
+  dock_icons: boolean;
+  dock_place: string;
+  dock_info: string;
 }
+
+export type SettingKey = "window-frames" | "tray" | "shortcuts" | "dock-icons";
 
 export interface Check {
   level: "ok" | "warn" | "fail";
@@ -81,10 +91,12 @@ export const api = {
   create: (name: string, slug: string, color: string, copyMcpFrom: string) =>
     invoke<Profile>("create_profile", { name, slug, color, copyMcpFrom }),
   settings: () => invoke<Settings>("get_settings"),
-  setWindowFrames: (on: boolean) => invoke<Settings>("set_window_frames", { on }),
+  setSetting: (key: SettingKey, on: boolean) => invoke<Settings>("set_setting", { key, on }),
   suggestSlug: (name: string) => invoke<string>("suggest_slug", { name }),
   rename: (ident: string, newName: string) => invoke<Profile>("rename_profile", { ident, newName }),
   setColor: (ident: string, color: string | null) => invoke<Profile>("set_color", { ident, color }),
+  terminalSetup: (ident: string) => invoke<string>("terminal_setup", { ident }),
+  setNote: (ident: string, note: string | null) => invoke<Profile>("set_note", { ident, note }),
   delete: (ident: string, purge: boolean) => invoke<Profile>("delete_profile", { ident, purge }),
   launch: (ident: string) => invoke<"started" | "focused">("launch_profile", { ident }),
   doctor: () => invoke<Check[]>("run_doctor"),

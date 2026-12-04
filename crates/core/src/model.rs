@@ -38,6 +38,9 @@ pub struct Profile {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// A label the user types, such as the account's email. cpm never fills it in itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub signed_in_at: Option<DateTime<Utc>>,
@@ -70,11 +73,54 @@ pub struct Config {
     /// app). Unset means on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_frames: Option<bool>,
+    /// Show the profiles in the menu bar (macOS) or system tray, and keep the app running
+    /// there when its window is closed. Unset means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tray: Option<bool>,
+    /// Global keyboard shortcuts that open profile 1 to 9. Unset means off, because they
+    /// can clash with other apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<bool>,
+    /// Show each coloured profile's Claude with its own icon in the Dock or taskbar. Unset
+    /// means off, because on macOS it runs the profile from a copy of Claude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_icons: Option<bool>,
 }
+
+/// The on/off settings: config key, and the value used when unset.
+pub const SWITCHES: [(&str, bool); 4] = [
+    ("window-frames", true),
+    ("tray", true),
+    ("shortcuts", false),
+    ("dock-icons", false),
+];
 
 impl Config {
     pub fn window_frames(&self) -> bool {
         self.window_frames.unwrap_or(true)
+    }
+
+    pub fn tray(&self) -> bool {
+        self.tray.unwrap_or(true)
+    }
+
+    pub fn shortcuts(&self) -> bool {
+        self.shortcuts.unwrap_or(false)
+    }
+
+    pub fn dock_icons(&self) -> bool {
+        self.dock_icons.unwrap_or(false)
+    }
+
+    /// The stored value of an on/off setting (`None` when unset), by config key.
+    pub fn switch(&self, key: &str) -> Option<Option<bool>> {
+        Some(match key {
+            "window-frames" => self.window_frames,
+            "tray" => self.tray,
+            "shortcuts" => self.shortcuts,
+            "dock-icons" => self.dock_icons,
+            _ => return None,
+        })
     }
 }
 

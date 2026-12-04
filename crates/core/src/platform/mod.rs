@@ -143,6 +143,16 @@ pub struct ProcInfo {
     pub started_at: u64,
 }
 
+/// What makes a profile's Windows taskbar button its own: a separate group and icon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowTag {
+    /// AppUserModelID, e.g. `cpm.work`.
+    pub app_id: String,
+    /// A `.ico` file.
+    pub icon: PathBuf,
+    pub name: String,
+}
+
 pub trait Platform: Send + Sync {
     fn os(&self) -> Os;
     /// Parent of Claude's data folder (`~/Library/Application Support`, `%APPDATA%`, `~/.config`).
@@ -157,6 +167,29 @@ pub trait Platform: Send + Sync {
     fn quit(&self, pid: u32) -> Result<()>;
     /// Moves a file or directory to the OS trash.
     fn trash(&self, path: &Path) -> Result<()>;
+
+    /// Replaces `dst` with a copy-on-write clone of the bundle `src` (macOS, APFS).
+    fn clone_app(&self, _src: &Path, _dst: &Path) -> Result<()> {
+        Err(crate::error::Error::Unsupported(
+            "copying Claude for a coloured Dock icon",
+        ))
+    }
+
+    /// Gives a file or bundle a Finder custom icon from a PNG file (macOS). The icon is
+    /// stored next to the bundle's contents, outside its code signature.
+    fn set_file_icon(&self, _path: &Path, _png: &Path) -> Result<()> {
+        Err(crate::error::Error::Unsupported("custom file icons"))
+    }
+
+    /// Where per-user app launchers go (`~/.local/share/applications` on Linux).
+    fn launcher_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Gives the windows of a process their own taskbar group and icon (Windows).
+    fn tag_windows(&self, _pid: u32, _tag: &WindowTag) -> Result<()> {
+        Ok(())
+    }
 
     fn now(&self) -> u64 {
         std::time::SystemTime::now()

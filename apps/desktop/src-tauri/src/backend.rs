@@ -65,12 +65,39 @@ pub struct Backend<P: Platform> {
     sessions: Mutex<HashMap<String, SignInSession>>,
 }
 
+#[cfg(target_os = "macos")]
+const DOCK_INFO: &str = "Each coloured profile shows Claude's icon in its own colour in the Dock. \
+    To do this, the profile runs from its own copy of Claude. The copy takes almost no disk space, \
+    keeps Claude's signature and your sign-in, and is refreshed when Claude updates. \
+    Open profiles change the next time they open.";
+#[cfg(windows)]
+const DOCK_INFO: &str =
+    "Each coloured profile gets its own taskbar button with Claude's icon in its \
+    colour. This works while this app is running. Claude itself is not changed.";
+#[cfg(all(unix, not(target_os = "macos")))]
+const DOCK_INFO: &str =
+    "Each coloured profile gets Claude's icon in its colour in the taskbar or dock, \
+    and its own entry in your app menu. Open profiles change the next time they open. \
+    Claude itself is not changed.";
+
 /// Settings the desktop app shows.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Settings {
     pub window_frames: bool,
     /// Frames are drawn on macOS only for now.
     pub window_frames_supported: bool,
+    pub tray: bool,
+    /// Where the tray lives, in the OS's own words: "menu bar" or "system tray".
+    pub tray_place: String,
+    pub shortcuts: bool,
+    /// How the global shortcut modifiers are written, e.g. `⌥⌘` (followed by the digit).
+    pub shortcut_label: String,
+    /// Each coloured profile gets Claude's icon in its colour.
+    pub dock_icons: bool,
+    /// Where those icons show: "Dock" or "taskbar".
+    pub dock_place: String,
+    /// What turning them on does on this OS.
+    pub dock_info: String,
 }
 
 impl<P: Platform> Backend<P> {
@@ -137,19 +164,60 @@ impl<P: Platform> Backend<P> {
         Ok(Settings {
             window_frames: cfg.window_frames(),
             window_frames_supported: cfg!(target_os = "macos"),
+            tray: cfg.tray(),
+            tray_place: if cfg!(target_os = "macos") {
+                "menu bar"
+            } else {
+                "system tray"
+            }
+            .to_string(),
+            shortcuts: cfg.shortcuts(),
+            shortcut_label: crate::shortcuts::LABEL.to_string(),
+            dock_icons: cfg.dock_icons(),
+            dock_place: if cfg!(target_os = "macos") {
+                "Dock"
+            } else {
+                "taskbar"
+            }
+            .to_string(),
+            dock_info: DOCK_INFO.to_string(),
+        })
+    }
+
+    pub fn set_switch(&self, key: &str, on: bool) -> R<Settings> {
+        self.m
+            .set_config(key, Some(if on { "on" } else { "off" }))
+            .map_err(e)?;
+        self.settings()
+    }
+
+    /// Windows: gives running profiles' windows their own taskbar group and coloured icon.
+    #[cfg(windows)]
+    pub fn tag_windows(&self) {
+        let _ = self.m.tag_windows();
+    }
+
+    pub fn quick_list(&self) -> R<Vec<cpm_core::QuickItem>> {
+        self.m.quick_list().map_err(e)
+    }
+
+    /// What the tray menu shows: whether it's on, whether to show shortcuts, the profiles.
+    pub fn tray_state(&self) -> R<crate::tray::TrayState> {
+        let cfg = self.m.config().map_err(e)?;
+        Ok(crate::tray::TrayState {
+            on: cfg.tray(),
+            shortcuts: cfg.shortcuts(),
+            items: if cfg.tray() {
+                self.quick_list()?
+            } else {
+                Vec::new()
+            },
         })
     }
 
     #[cfg(target_os = "macos")]
     pub fn frame_targets(&self) -> Vec<cpm_core::FrameTarget> {
         self.m.frame_targets().unwrap_or_default()
-    }
-
-    pub fn set_window_frames(&self, on: bool) -> R<Settings> {
-        self.m
-            .set_config("window-frames", Some(if on { "on" } else { "off" }))
-            .map_err(e)?;
-        self.settings()
     }
 
     pub fn suggest_slug(&self, name: &str) -> R<String> {
@@ -164,6 +232,16 @@ impl<P: Platform> Backend<P> {
         self.m
             .set_color(ident, color.filter(|c| !c.is_empty()))
             .map_err(e)
+    }
+
+    pub fn set_note(&self, ident: &str, note: Option<&str>) -> R<Profile> {
+        self.m.set_note(ident, note).map_err(e)
+    }
+
+    /// Shell code that points a terminal at this profile's account, in the user's shell syntax.
+    pub fn terminal_setup(&self, ident: &str) -> R<String> {
+        let shell = cpm_core::terminal::Shell::detect(std::env::var_os("SHELL").as_deref());
+        Ok(self.m.terminal_env(ident).map_err(e)?.render(shell))
     }
 
     pub fn delete(&self, ident: &str, purge: bool) -> R<Profile> {
@@ -330,9 +408,18 @@ mod tests {
     fn window_frames_setting() {
         let b = backend();
         assert!(b.settings().unwrap().window_frames, "on by default");
-        assert!(!b.set_window_frames(false).unwrap().window_frames);
+        assert!(!b.set_switch("window-frames", false).unwrap().window_frames);
         assert!(!b.settings().unwrap().window_frames);
-        assert!(b.set_window_frames(true).unwrap().window_frames);
+        assert!(b.set_switch("window-frames", true).unwrap().window_frames);
+        let s = b.settings().unwrap();
+        assert!(s.tray && !s.shortcuts);
+        assert!(b.set_switch("shortcuts", true).unwrap().shortcuts);
+        assert!(b.set_switch("bogus", true).is_err());
+        let t = b.tray_state().unwrap();
+        assert!(t.on && t.shortcuts);
+        assert_eq!(t.items[0].slug, "default");
+        assert!(!b.set_switch("tray", false).unwrap().tray);
+        assert!(b.tray_state().unwrap().items.is_empty());
     }
 
     #[test]
@@ -357,6 +444,16 @@ mod tests {
         b.rename("work", "Acme").unwrap();
         b.set_color("work", Some("blue")).unwrap();
         b.set_color("work", Some("")).unwrap();
+        b.set_note("work", Some(" me@acme.com ")).unwrap();
+        let note = match &b.list().unwrap()[1].view.target {
+            cpm_core::Target::Profile(p) => p.note.clone(),
+            cpm_core::Target::Default => None,
+        };
+        assert_eq!(note.as_deref(), Some("me@acme.com"));
+        assert!(b
+            .terminal_setup("work")
+            .unwrap()
+            .contains("CLAUDE_CONFIG_DIR"));
         assert!(b.list().unwrap()[1].view.target.display_name() == "Acme");
         assert!(b
             .create("acme".into(), None, None, None)

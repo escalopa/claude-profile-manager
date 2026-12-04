@@ -6,8 +6,10 @@
 //! unmodified Claude binary is always the one launched.
 
 pub mod account;
+pub mod dock;
 pub mod doctor;
 pub mod error;
+pub mod icon;
 pub mod launch;
 pub mod manager;
 pub mod model;
@@ -17,9 +19,12 @@ pub mod process;
 pub mod signin;
 pub mod slug;
 pub mod store;
+pub mod terminal;
 
 pub use error::{Error, Result};
-pub use manager::{CreateOptions, FrameTarget, LaunchOutcome, Manager, ProfileView, Status};
+pub use manager::{
+    CreateOptions, FrameTarget, LaunchOutcome, Manager, ProfileView, QuickItem, Status,
+};
 pub use model::{Profile, Target};
 pub use platform::system::SystemPlatform;
 pub use platform::Platform;

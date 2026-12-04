@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use cpm_core::doctor::{self, Level};
 use cpm_core::manager::{Confidence, CreateOptions, LaunchOutcome};
 use cpm_core::process::Owner;
-use cpm_core::{Manager, ProfileView, SystemPlatform, Target};
+use cpm_core::{terminal, Manager, ProfileView, SystemPlatform, Target};
 
 #[derive(Parser)]
 #[command(
@@ -63,6 +63,32 @@ enum Command {
     Rename { profile: String, new_name: String },
     /// Set a profile's color, or `none` to clear it
     Color { profile: String, color: String },
+    /// Print shell code that points `claude` (the CLI) at a profile's account.
+    /// Use it as: eval "$(cpm env work)"
+    Env {
+        profile: String,
+        /// bash, zsh, fish, powershell or cmd (default: detected from $SHELL)
+        #[arg(long)]
+        shell: Option<String>,
+    },
+    /// Open a shell where `claude` (the CLI) uses a profile's account. Type `exit` to leave
+    Shell { profile: String },
+    /// Run one command with a profile's account, e.g. `cpm run work -- claude`
+    Run {
+        profile: String,
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            required = true,
+            value_name = "COMMAND"
+        )]
+        command: Vec<std::ffi::OsString>,
+    },
+    /// Label a profile, e.g. with its account's email. Omit the text to clear it
+    Note {
+        profile: String,
+        text: Option<String>,
+    },
     /// Delete a profile; its data goes to the trash unless --purge
     #[command(visible_alias = "rm")]
     Delete {
@@ -106,7 +132,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Read or change settings (keys: claude-path, window-frames)
+    /// Read or change settings (keys: claude-path, window-frames, tray, shortcuts)
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -169,6 +195,38 @@ fn run(m: &M, cmd: Command) -> Res {
         Command::Rename { profile, new_name } => {
             let p = m.rename(&profile, &new_name)?;
             println!("Renamed to '{}' (id {} unchanged).", p.name, p.slug);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Env { profile, shell } => {
+            let shell = match shell {
+                Some(s) => s.parse()?,
+                None => terminal::Shell::detect(std::env::var_os("SHELL").as_deref()),
+            };
+            print!("{}", m.terminal_env(&profile)?.render(shell));
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Shell { profile } => {
+            let env = m.terminal_env(&profile)?;
+            let shell = terminal::interactive_shell(std::env::var_os("SHELL"));
+            eprintln!(
+                "Opening a shell where `claude` uses the '{}' profile. Type `exit` to leave.",
+                env.slug
+            );
+            let code = terminal::run(&env, &shell, &[])?;
+            eprintln!("Left the '{}' profile shell.", env.slug);
+            Ok(exit_code(code))
+        }
+        Command::Run { profile, command } => {
+            let env = m.terminal_env(&profile)?;
+            let (program, args) = command.split_first().expect("clap requires a command");
+            Ok(exit_code(terminal::run(&env, program, args)?))
+        }
+        Command::Note { profile, text } => {
+            let p = m.set_note(&profile, text.as_deref())?;
+            match p.note {
+                Some(n) => println!("'{}' note: {n}", p.name),
+                None => println!("'{}' note cleared.", p.name),
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Color { profile, color } => {
@@ -245,7 +303,7 @@ fn list(m: &M, json: bool) -> Res {
         print_json(&views)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let rows: Vec<[String; 4]> = views
+    let rows: Vec<[String; 5]> = views
         .iter()
         .map(|v| {
             [
@@ -256,11 +314,15 @@ fn list(m: &M, json: bool) -> Res {
                     .as_deref()
                     .map(|a| short(a).to_string())
                     .unwrap_or_else(|| "-".into()),
+                match &v.target {
+                    Target::Profile(p) => p.note.clone().unwrap_or_default(),
+                    Target::Default => String::new(),
+                },
             ]
         })
         .collect();
-    let header = ["ID", "NAME", "STATUS", "ACCOUNT"].map(String::from);
-    let mut w = [0usize; 4];
+    let header = ["ID", "NAME", "STATUS", "ACCOUNT", "NOTE"].map(String::from);
+    let mut w = [0usize; 5];
     for r in std::iter::once(&header).chain(&rows) {
         for (i, c) in r.iter().enumerate() {
             w[i] = w[i].max(c.chars().count());
@@ -288,6 +350,9 @@ fn info(m: &M, ident: &str, json: bool) -> Res {
     if let Target::Profile(p) = &v.target {
         if let Some(c) = &p.color {
             println!("Color:    {c}");
+        }
+        if let Some(n) = &p.note {
+            println!("Note:     {n}");
         }
         println!("Created:  {}", p.created_at.format("%Y-%m-%d %H:%M UTC"));
     }
@@ -529,7 +594,8 @@ fn config(m: &M, action: ConfigAction) -> Res {
             let cfg = m.config()?;
             let all = key.is_none();
             match key.as_deref() {
-                None | Some("claude-path") | Some("window-frames") => {}
+                None | Some("claude-path") => {}
+                Some(k) if cfg.switch(k).is_some() => {}
                 Some(k) => return Err(cpm_core::Error::UnknownConfigKey(k.into()).into()),
             }
             if all || key.as_deref() == Some("claude-path") {
@@ -545,14 +611,13 @@ fn config(m: &M, action: ConfigAction) -> Res {
                         ))
                 );
             }
-            if all || key.as_deref() == Some("window-frames") {
-                let on = cfg.window_frames();
-                let src = if cfg.window_frames.is_some() {
-                    ""
-                } else {
-                    " (default)"
-                };
-                println!("window-frames = {}{src}", if on { "on" } else { "off" });
+            for (k, default) in cpm_core::model::SWITCHES {
+                if all || key.as_deref() == Some(k) {
+                    let stored = cfg.switch(k).flatten();
+                    let on = stored.unwrap_or(default);
+                    let src = if stored.is_some() { "" } else { " (default)" };
+                    println!("{k} = {}{src}", if on { "on" } else { "off" });
+                }
             }
         }
         ConfigAction::Set { key, value } => {
@@ -565,4 +630,9 @@ fn config(m: &M, action: ConfigAction) -> Res {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Passes a child's exit code on, clamped to what a process can return.
+fn exit_code(code: i32) -> ExitCode {
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

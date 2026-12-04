@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import Modal from "./lib/Modal.svelte";
   import SignIn from "./lib/SignIn.svelte";
   import ColorPicker from "./lib/ColorPicker.svelte";
@@ -11,6 +12,7 @@
     type Check,
     type ProfileRow,
     type Settings,
+    type SettingKey,
     type StatusView,
   } from "./lib/api";
 
@@ -25,8 +27,9 @@
     | { kind: "create" }
     | { kind: "edit"; row: ProfileRow }
     | { kind: "delete"; row: ProfileRow }
-    | { kind: "signin"; row: ProfileRow }
+    | { kind: "signin"; ident: string; name: string; note: string | null }
     | { kind: "doctor"; checks: Check[] | null }
+    | { kind: "settings" }
     | null;
   let dialog: Dialog = $state(null);
 
@@ -34,6 +37,7 @@
   let fName = $state("");
   let fSlug = $state("");
   let fColor = $state("");
+  let fNote = $state("");
   let fCopy = $state("");
   let fPurge = $state(false);
   let fConfirm = $state("");
@@ -59,16 +63,20 @@
   }
 
   let settings = $state<Settings | null>(null);
-  let showFramesInfo = $state(false);
+  // Which setting's explanation is open in the Settings dialog.
+  let infoOpen: SettingKey | null = $state(null);
   let timer: ReturnType<typeof setInterval> | undefined;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let unlisten: UnlistenFn[] = [];
 
-  async function toggleFrames(e: Event) {
-    const on = (e.currentTarget as HTMLInputElement).checked;
+  async function toggleSetting(key: SettingKey, e: Event) {
+    const box = e.currentTarget as HTMLInputElement;
     try {
-      settings = await api.setWindowFrames(on);
+      settings = await api.setSetting(key, box.checked);
     } catch (err) {
+      box.checked = !box.checked;
       show(errText(err), "error");
+      settings = await api.settings();
     }
   }
 
@@ -81,11 +89,17 @@
     }
   }
 
-  onMount(() => {
+  onMount(async () => {
     refresh();
     timer = setInterval(refresh, 2500);
+    // From the tray menu.
+    unlisten.push(await listen("new-profile", () => openCreate()));
+    unlisten.push(await listen<string>("app-error", (e) => show(e.payload, "error")));
   });
-  onDestroy(() => clearInterval(timer));
+  onDestroy(() => {
+    clearInterval(timer);
+    unlisten.forEach((u) => u());
+  });
 
   function show(msg: string, kind: "info" | "error" = "info") {
     toast = msg;
@@ -116,6 +130,7 @@
     if (row.target.kind !== "profile") return;
     fName = row.target.name;
     fColor = row.target.color ?? "";
+    fNote = row.target.note ?? "";
     fError = "";
     dialog = { kind: "edit", row };
   }
@@ -123,6 +138,21 @@
     fPurge = false;
     fConfirm = fError = "";
     dialog = { kind: "delete", row };
+  }
+  // Copies the lines that make `claude` in a terminal use this profile's account.
+  async function copyTerminalSetup(slug: string, name: string) {
+    try {
+      await navigator.clipboard.writeText(await api.terminalSetup(slug));
+      show(`Copied. Paste it into a terminal so the claude command there uses ${name}.`);
+    } catch (e) {
+      show(errText(e), "error");
+    }
+  }
+
+  function openSignIn(row: ProfileRow) {
+    // The default profile can't carry a note, so it gets none (null).
+    const note = row.target.kind === "profile" ? (row.target.note ?? "") : null;
+    dialog = { kind: "signin", ident: slugOf(row.target), name: nameOf(row.target), note };
   }
   async function openDoctor() {
     dialog = { kind: "doctor", checks: null };
@@ -139,8 +169,8 @@
     e.preventDefault();
     try {
       const p = await api.create(fName, fSlug, fColor, fCopy);
-      dialog = null;
-      show(`Created “${p.name}”. Sign it in next.`);
+      // Setting up a profile is one job: go straight on to signing it in.
+      dialog = { kind: "signin", ident: p.slug, name: p.name, note: "" };
       refresh();
     } catch (err) {
       fError = errText(err);
@@ -154,6 +184,7 @@
     try {
       if (fName.trim() !== t.name) await api.rename(t.slug, fName);
       if (fColor !== (t.color ?? "")) await api.setColor(t.slug, fColor || null);
+      if (fNote.trim() !== (t.note ?? "")) await api.setNote(t.slug, fNote.trim() || null);
       dialog = null;
       refresh();
     } catch (err) {
@@ -182,6 +213,7 @@
     }
   }
 
+  const noteOf = (r: ProfileRow) => (r.target.kind === "profile" && r.target.note) || "";
   const colorOf = (r: ProfileRow) => (r.target.kind === "profile" && r.target.color) || "default";
   let others = $derived(profiles);
 </script>
@@ -195,7 +227,7 @@
       <p class="muted sub">Each profile is a separate Claude with its own account, settings and data.</p>
     </div>
     <div class="row">
-      <button onclick={openDoctor}>Diagnostics</button>
+      <button onclick={() => ((infoOpen = null), (dialog = { kind: "settings" }))}>Settings</button>
       <button class="primary" onclick={openCreate}>New profile</button>
     </div>
   </header>
@@ -225,7 +257,7 @@
     <p class="muted">Loading…</p>
   {:else}
     <ul class="list">
-      {#each profiles as row (slugOf(row.target))}
+      {#each profiles as row, i (slugOf(row.target))}
         {@const slug = slugOf(row.target)}
         {@const running = row.running.length > 0}
         <li class="card">
@@ -234,35 +266,42 @@
             <div class="name">
               {nameOf(row.target)}
               {#if row.target.kind === "default"}<span class="tag">your normal Claude</span>{/if}
+              {#if settings?.shortcuts && i < 9}
+                <kbd title="Opens this profile from anywhere">{settings.shortcut_label}{i + 1}</kbd>
+              {/if}
             </div>
             <div class="meta muted">
-              <span class="pill" class:on={running}>{running ? "Running" : "Stopped"}</span>
-              {#if row.account_id}
-                <span title={row.account_id}>account {row.account_id.slice(0, 8)}</span>
-              {:else if row.needs_sign_in}
-                <span class="warn">not signed in</span>
+              {#if running}<span class="pill on">Running</span>{/if}
+              {#if row.needs_sign_in}
+                <span class="warn">Not signed in</span>
+              {:else if !noteOf(row)}
+                <span>Signed in</span>
               {/if}
-              {#if row.target.kind === "profile"}<span class="mono">{slug}</span>{/if}
+              {#if noteOf(row)}<span class="note" title="Your note for this profile">{noteOf(row)}</span>{/if}
             </div>
           </div>
           <div class="row actions">
             {#if row.needs_sign_in}
-              <button class="primary" onclick={() => (dialog = { kind: "signin", row })}>Sign in</button>
+              <button class="primary" onclick={() => openSignIn(row)}>Sign in</button>
+            {:else}
+              <button class="primary" disabled={busy[slug]} onclick={() => act(slug, () => api.launch(slug))}
+                >{running ? "Show" : "Open"}</button
+              >
             {/if}
-            <button
-              class:primary={!row.needs_sign_in}
-              disabled={busy[slug]}
-              onclick={() => act(slug, () => api.launch(slug))}>{running ? "Show" : "Open"}</button
-            >
             <details class="menu">
               <summary aria-label="More actions">⋯</summary>
               <div class="menu-items">
-                {#if !row.needs_sign_in}
-                  <button onclick={() => (dialog = { kind: "signin", row })}>Sign in again</button>
+                {#if row.needs_sign_in}
+                  <button disabled={busy[slug]} onclick={() => act(slug, () => api.launch(slug))}
+                    >{running ? "Show" : "Open"} without signing in</button
+                  >
+                {:else}
+                  <button onclick={() => openSignIn(row)}>Sign in again</button>
                 {/if}
                 {#if row.target.kind === "profile"}
-                  <button onclick={() => openEdit(row)}>Rename / color</button>
+                  <button onclick={() => openEdit(row)}>Edit…</button>
                 {/if}
+                <button onclick={() => copyTerminalSetup(slug, nameOf(row.target))}>Copy terminal setup</button>
                 <button onclick={() => act("open-" + slug, () => api.openFolder(slug))}>Show data folder</button>
                 {#if row.target.kind === "profile"}
                   <button class="danger" onclick={() => openDelete(row)}>Delete…</button>
@@ -276,42 +315,29 @@
     {#if profiles.length === 1}
       <p class="muted empty">No profiles yet. Create one for each extra Claude account.</p>
     {/if}
-    {#if settings}
-      <div class="setting">
-        <label class="check">
-          <input
-            type="checkbox"
-            checked={settings.window_frames && settings.window_frames_supported}
-            disabled={!settings.window_frames_supported}
-            onchange={toggleFrames}
-          />
-          Show each profile's colour around its Claude windows
-        </label>
-        <button
-          class="info-btn"
-          type="button"
-          aria-label="About this setting"
-          aria-expanded={showFramesInfo}
-          onclick={() => (showFramesInfo = !showFramesInfo)}>i</button
-        >
-      </div>
-      {#if showFramesInfo}
-        <p class="muted hint">
-          {#if settings.window_frames_supported}
-            Draws a thin border and a name tag in the profile's colour around its Claude windows. Profiles without a
-            colour are not framed, and frames only show while this app is running. Claude itself is not changed.
-          {:else}
-            Available on macOS only for now.
-          {/if}
-        </p>
-      {/if}
-    {/if}
   {/if}
 
   {#if toast}
     <div class="toast" class:error={toastKind === "error"} role="status">{toast}</div>
   {/if}
 </main>
+
+  {#snippet setting(key: SettingKey, on: boolean, label: string, info: string, disabled = false)}
+    <div class="setting">
+      <label class="check">
+        <input type="checkbox" checked={on && !disabled} {disabled} onchange={(e) => toggleSetting(key, e)} />
+        {label}
+      </label>
+      <button
+        class="info-btn"
+        type="button"
+        aria-label="About this setting"
+        aria-expanded={infoOpen === key}
+        onclick={() => (infoOpen = infoOpen === key ? null : key)}>i</button
+      >
+    </div>
+    {#if infoOpen === key}<p class="muted hint">{info}</p>{/if}
+  {/snippet}
 
 {#if dialog?.kind === "create"}
   <Modal title="New profile" onclose={() => (dialog = null)}>
@@ -341,11 +367,11 @@
     </form>
     {#snippet actions()}
       <button onclick={() => (dialog = null)}>Cancel</button>
-      <button class="primary" type="submit" form="create">Create</button>
+      <button class="primary" type="submit" form="create">Create and sign in</button>
     {/snippet}
   </Modal>
 {:else if dialog?.kind === "edit"}
-  <Modal title="Rename / color" onclose={() => (dialog = null)}>
+  <Modal title="Edit profile" onclose={() => (dialog = null)}>
     <form id="edit" onsubmit={submitEdit}>
       <label
         >Name
@@ -355,6 +381,10 @@
         </span>
       </label>
       <div class="field">Color <ColorPicker bind:value={fColor} /></div>
+      <label
+        >Account note <span class="muted">(optional, to tell accounts apart)</span>
+        <input bind:value={fNote} maxlength="80" placeholder="e.g. me@company.com" />
+      </label>
       <p class="muted">Renaming keeps the sign-in and data, only the display name changes.</p>
       {#if fError}<p class="warn">{fError}</p>{/if}
     </form>
@@ -387,13 +417,49 @@
   </Modal>
 {:else if dialog?.kind === "signin"}
   <SignIn
-    ident={slugOf(dialog.row.target)}
-    name={nameOf(dialog.row.target)}
+    ident={dialog.ident}
+    name={dialog.name}
+    note={dialog.note}
     onclose={() => {
       dialog = null;
       refresh();
     }}
   />
+{:else if dialog?.kind === "settings" && settings}
+  {@const s = settings}
+  <Modal title="Settings" onclose={() => (dialog = null)}>
+    {@render setting(
+      "tray",
+      s.tray,
+      `Show profiles in the ${s.tray_place}`,
+      `Open any profile from the ${s.tray_place} with one click. Closing this window keeps the app running there, so shortcuts and colour frames keep working. Choose Quit in that menu to stop it.`,
+    )}
+    {@render setting(
+      "shortcuts",
+      s.shortcuts,
+      `Keyboard shortcuts ${s.shortcut_label}1 to ${s.shortcut_label}9`,
+      "Press them anywhere to open or bring forward profile 1 to 9, in the order of the list. The default profile is 1. They work while this app is running.",
+    )}
+    {@render setting(
+      "window-frames",
+      s.window_frames,
+      "Show each profile's colour around its Claude windows",
+      s.window_frames_supported
+        ? "Draws a thin border and a name tag in the profile's colour around its Claude windows. Profiles without a colour are not framed, and frames only show while this app is running. Claude itself is not changed."
+        : "Available on macOS only for now.",
+      !s.window_frames_supported,
+    )}
+    {@render setting(
+      "dock-icons",
+      s.dock_icons,
+      `Show each profile's colour in its ${s.dock_place} icon`,
+      s.dock_info,
+    )}
+    {#snippet actions()}
+      <button onclick={openDoctor}>Run diagnostics…</button>
+      <button class="primary" onclick={() => (dialog = null)}>Done</button>
+    {/snippet}
+  </Modal>
 {:else if dialog?.kind === "doctor"}
   <Modal title="Diagnostics" onclose={() => (dialog = null)}>
     {#if !dialog.checks}
@@ -502,6 +568,9 @@
     padding: 0 7px;
     background: var(--chip);
   }
+  .note {
+    color: var(--text);
+  }
   .pill.on {
     background: var(--ok-bg);
     color: var(--ok);
@@ -602,6 +671,14 @@
   }
   .setting label.check {
     margin: 0;
+  }
+  kbd {
+    font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: 2px 5px;
   }
   .info-btn {
     width: 20px;

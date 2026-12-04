@@ -5,13 +5,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::{ClaudeInstall, InstallKind, LaunchCommand, Os, Platform, ProcInfo};
+use super::{ClaudeInstall, InstallKind, LaunchCommand, Os, Platform, ProcInfo, WindowTag};
 use crate::error::{Error, Result};
 
 pub struct FakePlatform {
     root: tempfile::TempDir,
     install: Mutex<Option<ClaudeInstall>>,
     inner: Mutex<Inner>,
+    os: Mutex<Os>,
 }
 
 #[derive(Default)]
@@ -23,6 +24,10 @@ struct Inner {
     clock: u64,
     /// Pids that ignore quit requests.
     stubborn: Vec<u32>,
+    /// (bundle, png) pairs passed to `set_file_icon`.
+    icons: Vec<(PathBuf, PathBuf)>,
+    clones: Vec<PathBuf>,
+    tagged: Vec<(u32, WindowTag)>,
 }
 
 impl Default for FakePlatform {
@@ -46,7 +51,39 @@ impl FakePlatform {
                 clock: 1_700_000_000,
                 ..Default::default()
             }),
+            os: Mutex::new(Os::current()),
         }
+    }
+
+    /// Pretends to be another OS, for OS-specific logic.
+    pub fn set_os(&self, os: Os) {
+        *self.os.lock().unwrap() = os;
+    }
+
+    /// Bundles given a custom icon, with the PNG used.
+    pub fn icons(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.inner.lock().unwrap().icons.clone()
+    }
+
+    /// Bundles cloned, in order.
+    pub fn clones(&self) -> Vec<PathBuf> {
+        self.inner.lock().unwrap().clones.clone()
+    }
+
+    pub fn tagged(&self) -> Vec<(u32, WindowTag)> {
+        self.inner.lock().unwrap().tagged.clone()
+    }
+
+    /// Installs a fake `Claude.app` (Info.plist with `version`, an executable) and uses it.
+    pub fn install_mac_bundle(&self, version: &str) -> ClaudeInstall {
+        let app = self.root.path().join("Applications").join("Claude.app");
+        write_bundle(&app, version);
+        let install = ClaudeInstall {
+            kind: InstallKind::MacBundle,
+            path: app,
+        };
+        self.set_install(Some(install.clone()));
+        install
     }
 
     pub fn root(&self) -> &Path {
@@ -110,6 +147,36 @@ impl FakePlatform {
     }
 }
 
+/// Writes a minimal app bundle: `Contents/Info.plist` and `Contents/MacOS/Claude`.
+pub fn write_bundle(app: &Path, version: &str) {
+    let contents = app.join("Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+    std::fs::write(
+        contents.join("Info.plist"),
+        format!("<plist><dict><key>CFBundleVersion</key><string>{version}</string></dict></plist>"),
+    )
+    .unwrap();
+    std::fs::write(contents.join("MacOS").join("Claude"), "").unwrap();
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for e in std::fs::read_dir(src).unwrap().flatten() {
+        let to = dst.join(e.file_name());
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
+}
+
+/// The bundle passed to `open -a`, if any.
+fn opened_bundle(args: &[std::ffi::OsString]) -> Option<PathBuf> {
+    let i = args.iter().position(|a| a == "-a")?;
+    args.get(i + 1).map(PathBuf::from)
+}
+
 fn data_dir_arg(args: &[std::ffi::OsString]) -> Option<String> {
     args.iter()
         .filter_map(|a| a.to_str())
@@ -118,7 +185,7 @@ fn data_dir_arg(args: &[std::ffi::OsString]) -> Option<String> {
 
 impl Platform for FakePlatform {
     fn os(&self) -> Os {
-        Os::current()
+        *self.os.lock().unwrap()
     }
 
     fn app_data_dir(&self) -> Result<PathBuf> {
@@ -134,15 +201,20 @@ impl Platform for FakePlatform {
     }
 
     fn spawn(&self, cmd: &LaunchCommand) -> Result<()> {
-        let exe = self
-            .detect_claude()
-            .map(|i| i.executable())
-            .ok_or_else(|| Error::Launch("no install".into()))?;
+        let exe = match opened_bundle(&cmd.args) {
+            Some(app) => app.join("Contents/MacOS/Claude"),
+            None => self
+                .detect_claude()
+                .map(|i| i.executable())
+                .ok_or_else(|| Error::Launch("no install".into()))?,
+        };
         let dir = data_dir_arg(&cmd.args);
         let mut i = self.inner.lock().unwrap();
         i.spawned.push(cmd.clone());
+        // Like Electron's single-instance lock: one process per data dir, whichever
+        // bundle it runs from.
         let running = i.procs.iter().any(|p| {
-            p.exe.as_deref() == Some(exe.as_path())
+            p.exe.is_some()
                 && p.args
                     .iter()
                     .find_map(|a| a.strip_prefix("--user-data-dir=").map(str::to_string))
@@ -183,6 +255,34 @@ impl Platform for FakePlatform {
             std::fs::remove_file(path).unwrap();
         }
         self.inner.lock().unwrap().trashed.push(path.to_path_buf());
+        Ok(())
+    }
+
+    fn clone_app(&self, src: &Path, dst: &Path) -> Result<()> {
+        if dst.exists() {
+            std::fs::remove_dir_all(dst).unwrap();
+        }
+        copy_dir(src, dst);
+        self.inner.lock().unwrap().clones.push(dst.to_path_buf());
+        Ok(())
+    }
+
+    fn set_file_icon(&self, path: &Path, png: &Path) -> Result<()> {
+        assert!(png.is_file(), "icon {png:?} should exist");
+        self.inner
+            .lock()
+            .unwrap()
+            .icons
+            .push((path.to_path_buf(), png.to_path_buf()));
+        Ok(())
+    }
+
+    fn launcher_dir(&self) -> Option<PathBuf> {
+        Some(self.root.path().join("applications"))
+    }
+
+    fn tag_windows(&self, pid: u32, tag: &WindowTag) -> Result<()> {
+        self.inner.lock().unwrap().tagged.push((pid, tag.clone()));
         Ok(())
     }
 

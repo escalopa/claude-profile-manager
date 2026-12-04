@@ -119,6 +119,293 @@ impl Platform for SystemPlatform {
             reason: e.to_string(),
         })
     }
+
+    #[cfg(target_os = "macos")]
+    fn clone_app(&self, src: &Path, dst: &Path) -> Result<()> {
+        mac::clone_app(src, dst)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_file_icon(&self, path: &Path, png: &Path) -> Result<()> {
+        mac::set_file_icon(path, png)
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn launcher_dir(&self) -> Option<PathBuf> {
+        // $XDG_DATA_HOME/applications, normally ~/.local/share/applications.
+        dirs::data_dir().map(|d| d.join("applications"))
+    }
+
+    #[cfg(windows)]
+    fn tag_windows(&self, pid: u32, tag: &super::WindowTag) -> Result<()> {
+        win::tag_windows(pid, tag)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    use crate::error::{Error, IoContext, Result};
+
+    fn run(cmd: &mut Command, what: &str) -> Result<()> {
+        let out = cmd
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| Error::Launch(format!("{what}: {e}")))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(Error::Launch(format!(
+                "{what}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+
+    /// `cp -c` makes an APFS clone: instant, and it shares disk blocks with the original.
+    /// Built next to `dst` and swapped in, so a failed copy never leaves half an app.
+    pub fn clone_app(src: &Path, dst: &Path) -> Result<()> {
+        let parent = dst.parent().ok_or(Error::NoDir("app copy"))?;
+        std::fs::create_dir_all(parent).at(parent)?;
+        let tmp = parent.join(".copying.app");
+        if tmp.exists() {
+            std::fs::remove_dir_all(&tmp).at(&tmp)?;
+        }
+        run(
+            Command::new("/bin/cp").arg("-cR").arg(src).arg(&tmp),
+            "copying Claude (this needs an APFS disk)",
+        )?;
+        if dst.exists() {
+            std::fs::remove_dir_all(dst).at(dst)?;
+        }
+        std::fs::rename(&tmp, dst).at(dst)
+    }
+
+    /// NSWorkspace.setIcon writes the icon into the bundle folder's `Icon\r` file, which
+    /// the code signature doesn't cover. Run through JXA to keep AppKit out of this crate.
+    pub fn set_file_icon(path: &Path, png: &Path) -> Result<()> {
+        const SCRIPT: &str = "function run(a) { ObjC.import('AppKit'); \
+            var img = $.NSImage.alloc.initWithContentsOfFile(a[1]); \
+            if (img.isNil()) { throw new Error('unreadable icon'); } \
+            if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, a[0], 0)) { \
+            throw new Error('setIcon failed'); } }";
+        run(
+            Command::new("/usr/bin/osascript")
+                .args(["-l", "JavaScript", "-e", SCRIPT])
+                .arg(path)
+                .arg(png),
+            "setting the Dock icon",
+        )
+    }
+}
+
+/// Windows taskbar: a window-level AppUserModelID puts the profile's windows in their own
+/// taskbar group, and WM_SETICON gives them the coloured icon. Plain Win32 declarations,
+/// like the rest of this file.
+#[cfg(windows)]
+mod win {
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::Mutex;
+
+    use crate::error::{Error, Result};
+    use crate::platform::WindowTag;
+
+    type Hwnd = isize;
+
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+
+    #[repr(C)]
+    struct PropertyKey {
+        fmtid: Guid,
+        pid: u32,
+    }
+
+    /// PROPVARIANT: a type tag, padding, then a union of at most two pointers.
+    #[repr(C)]
+    struct PropVariant {
+        vt: u16,
+        reserved: [u16; 3],
+        data: [usize; 2],
+    }
+
+    #[repr(C)]
+    struct PropertyStoreVtbl {
+        query_interface: usize,
+        add_ref: usize,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_count: usize,
+        get_at: usize,
+        get_value: usize,
+        set_value:
+            unsafe extern "system" fn(*mut c_void, *const PropertyKey, *const PropVariant) -> i32,
+        commit: unsafe extern "system" fn(*mut c_void) -> i32,
+    }
+
+    const VT_BOOL: u16 = 11;
+    const VT_LPWSTR: u16 = 31;
+    // {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}: the System.AppUserModel.* properties.
+    const APP_MODEL: Guid = Guid(
+        0x9F4C_2855,
+        0x9F79,
+        0x4B39,
+        [0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3],
+    );
+    const PID_RELAUNCH_ICON: u32 = 3;
+    const PID_RELAUNCH_NAME: u32 = 4;
+    const PID_ID: u32 = 5;
+    const PID_PREVENT_PINNING: u32 = 9;
+    // {886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}
+    const IID_PROPERTY_STORE: Guid = Guid(
+        0x886D_8EEB,
+        0x8CF2,
+        0x4446,
+        [0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99],
+    );
+    const GW_OWNER: u32 = 4;
+    const WM_SETICON: u32 = 0x0080;
+    const IMAGE_ICON: u32 = 1;
+    const LR_LOADFROMFILE: u32 = 0x10;
+    const SMTO_ABORTIFHUNG: u32 = 2;
+    const COINIT_APARTMENTTHREADED: u32 = 2;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(cb: unsafe extern "system" fn(Hwnd, isize) -> i32, lp: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
+        fn GetWindow(hwnd: Hwnd, cmd: u32) -> Hwnd;
+        fn LoadImageW(
+            inst: isize,
+            name: *const u16,
+            kind: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> isize;
+        fn SendMessageTimeoutW(
+            hwnd: Hwnd,
+            msg: u32,
+            wp: usize,
+            lp: isize,
+            flags: u32,
+            timeout: u32,
+            result: *mut usize,
+        ) -> isize;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetPropertyStoreForWindow(hwnd: Hwnd, riid: *const Guid, out: *mut *mut c_void)
+            -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
+    }
+
+    /// Windows already tagged, so polling doesn't redo the work every time.
+    static DONE: Mutex<Option<HashSet<(Hwnd, String)>>> = Mutex::new(None);
+
+    fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(Some(0)).collect()
+    }
+
+    unsafe extern "system" fn collect(hwnd: Hwnd, lp: isize) -> i32 {
+        // SAFETY: `lp` is the `&mut (u32, Vec<Hwnd>)` passed by `windows_of`.
+        let (pid, out) = &mut *(lp as *mut (u32, Vec<Hwnd>));
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == *pid && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER) == 0 {
+            out.push(hwnd);
+        }
+        1
+    }
+
+    fn windows_of(pid: u32) -> Vec<Hwnd> {
+        let mut found: (u32, Vec<Hwnd>) = (pid, Vec::new());
+        // SAFETY: the callback only runs during this call and gets a pointer to `found`.
+        unsafe { EnumWindows(collect, &mut found as *mut _ as isize) };
+        found.1
+    }
+
+    /// Sets string and bool properties on one window's property store.
+    unsafe fn set_props(hwnd: Hwnd, tag: &WindowTag) -> Result<()> {
+        let mut store: *mut c_void = std::ptr::null_mut();
+        let hr = SHGetPropertyStoreForWindow(hwnd, &IID_PROPERTY_STORE, &mut store);
+        if hr < 0 || store.is_null() {
+            return Err(Error::Launch(format!("window properties: 0x{hr:08x}")));
+        }
+        let vtbl = &**(store as *mut *const PropertyStoreVtbl);
+        let icon = wide(tag.icon.as_os_str());
+        let name = wide(tag.name.as_ref());
+        let id = wide(tag.app_id.as_ref());
+        let text = |s: &Vec<u16>| PropVariant {
+            vt: VT_LPWSTR,
+            reserved: [0; 3],
+            data: [s.as_ptr() as usize, 0],
+        };
+        let key = |pid| PropertyKey {
+            fmtid: Guid(APP_MODEL.0, APP_MODEL.1, APP_MODEL.2, APP_MODEL.3),
+            pid,
+        };
+        // A pin would start Claude without the profile, so pinning is turned off.
+        let no_pin = PropVariant {
+            vt: VT_BOOL,
+            reserved: [0; 3],
+            data: [0xFFFF, 0],
+        };
+        // The ID goes last: the taskbar regroups the window when it changes.
+        for (pid, value) in [
+            (PID_RELAUNCH_ICON, text(&icon)),
+            (PID_RELAUNCH_NAME, text(&name)),
+            (PID_PREVENT_PINNING, no_pin),
+            (PID_ID, text(&id)),
+        ] {
+            (vtbl.set_value)(store, &key(pid), &value);
+        }
+        (vtbl.commit)(store);
+        (vtbl.release)(store);
+        Ok(())
+    }
+
+    pub fn tag_windows(pid: u32, tag: &WindowTag) -> Result<()> {
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        let done = done.get_or_insert_with(HashSet::new);
+        let path = wide(tag.icon.as_os_str());
+        for hwnd in windows_of(pid) {
+            if done.contains(&(hwnd, tag.app_id.clone())) {
+                continue;
+            }
+            // SAFETY: Win32 calls on a window handle we just enumerated; a window that closed
+            // in between makes them fail harmlessly. Icons are kept for the process lifetime.
+            unsafe {
+                CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+                set_props(hwnd, tag)?;
+                for (which, size) in [(0usize, 16), (1usize, 32)] {
+                    let icon =
+                        LoadImageW(0, path.as_ptr(), IMAGE_ICON, size, size, LR_LOADFROMFILE);
+                    if icon != 0 {
+                        let mut r = 0usize;
+                        SendMessageTimeoutW(
+                            hwnd,
+                            WM_SETICON,
+                            which,
+                            icon,
+                            SMTO_ABORTIFHUNG,
+                            500,
+                            &mut r,
+                        );
+                    }
+                }
+            }
+            done.insert((hwnd, tag.app_id.clone()));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(unix)]

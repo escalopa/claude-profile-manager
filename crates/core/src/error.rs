@@ -22,6 +22,14 @@ pub enum Error {
     #[error("unknown color '{0}' (choose one of: {colors})", colors = crate::model::COLORS.join(", "))]
     InvalidColor(String),
 
+    #[error("the note is too long, keep it under {0} characters")]
+    NoteTooLong(usize),
+    #[error("couldn't prepare the coloured Dock icon: {0}. Turn off coloured icons in Settings, or run `cpm config set dock-icons off`, to open it without")]
+    Dock(String),
+
+    #[error("couldn't make the profile icon: {0}")]
+    Icon(String),
+
     #[error("the data folder {0} already exists. Pass --adopt to use it as this profile's data, or pick another id")]
     DataDirExists(PathBuf),
 
@@ -34,13 +42,18 @@ pub enum Error {
     #[error("Claude Desktop was not found. Install it or set its path with `cpm config set claude-path <path>`")]
     ClaudeNotFound,
 
+    #[error("{0} is not supported on this system")]
+    Unsupported(&'static str),
+
     #[error("could not launch Claude: {0}")]
     Launch(String),
 
     #[error("could not move {path} to the trash: {reason}")]
     Trash { path: PathBuf, reason: String },
 
-    #[error("unsupported config key '{0}' (supported: claude-path, window-frames)")]
+    #[error(
+        "unsupported config key '{0}' (supported: claude-path, window-frames, tray, shortcuts, dock-icons)"
+    )]
     UnknownConfigKey(String),
 
     #[error("invalid value '{value}' for {key} (expected {expected})")]
