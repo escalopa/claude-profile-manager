@@ -10,6 +10,7 @@
     nameOf,
     slugOf,
     type Check,
+    type ExistingFolder,
     type ProfileRow,
     type Settings,
     type SettingKey,
@@ -46,20 +47,57 @@
   let slugEdited = false;
   let suggestSeq = 0;
 
+  // A folder another tool already made for this name or id, offered for reuse.
+  let existing = $state<ExistingFolder | null>(null);
+  let fAdopt = $state(false);
+  let existingInfo = $state(false);
+  let existingSeq = 0;
+
+  const folderName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+
+  async function checkExisting() {
+    const seq = ++existingSeq;
+    try {
+      const found = await api.existingFolder(fName, slugEdited ? fSlug : "");
+      if (seq !== existingSeq) return;
+      if (found?.path !== existing?.path && fAdopt) {
+        fAdopt = false;
+        onAdoptChange();
+      }
+      existing = found;
+    } catch {
+      if (seq === existingSeq) existing = null;
+    }
+  }
+
+  // Ticking the box shows the folder's id, unticking brings back the one there before.
+  let slugBeforeAdopt = "";
+  function onAdoptChange() {
+    if (fAdopt && existing) {
+      slugBeforeAdopt = fSlug;
+      fSlug = existing.slug;
+    } else {
+      fSlug = slugBeforeAdopt;
+      if (!slugEdited) onNameInput();
+    }
+  }
+
   async function onNameInput() {
+    checkExisting();
     if (slugEdited) return;
     const seq = ++suggestSeq;
     try {
       const s = await api.suggestSlug(fName);
-      if (seq === suggestSeq && !slugEdited) fSlug = s;
+      if (seq === suggestSeq && !slugEdited && !fAdopt) fSlug = s;
     } catch {
-      // Leave the field as is; create reports any real problem.
+      // Leave the field as is, create reports any real problem.
     }
   }
   function onSlugInput() {
     fSlug = fSlug.toLowerCase().replace(/[\s_]+/g, "-");
     slugEdited = fSlug !== "";
     if (!slugEdited) onNameInput();
+    else checkExisting();
   }
 
   let settings = $state<Settings | null>(null);
@@ -124,6 +162,8 @@
   function openCreate() {
     fName = fSlug = fColor = fCopy = fError = "";
     slugEdited = false;
+    existing = null;
+    fAdopt = existingInfo = false;
     dialog = { kind: "create" };
   }
   function openEdit(row: ProfileRow) {
@@ -168,9 +208,16 @@
   async function submitCreate(e: SubmitEvent) {
     e.preventDefault();
     try {
-      const p = await api.create(fName, fSlug, fColor, fCopy);
-      // Setting up a profile is one job: go straight on to signing it in.
-      dialog = { kind: "signin", ident: p.slug, name: p.name, note: "" };
+      const adopt = fAdopt && existing !== null;
+      const p = await api.create(fName, adopt ? existing!.slug : fSlug, fColor, fCopy, adopt);
+      if (adopt && existing!.signed_in) {
+        // The folder brought its sign-in with it.
+        dialog = null;
+        show(`${p.name} is ready and already signed in`);
+      } else {
+        // Setting up a profile is one job: go straight on to signing it in.
+        dialog = { kind: "signin", ident: p.slug, name: p.name, note: "" };
+      }
       refresh();
     } catch (err) {
       fError = errText(err);
@@ -351,8 +398,40 @@
       </label>
       <label
         >Id <span class="muted">(used in folder names, can't be changed later)</span>
-        <input class="mono" bind:value={fSlug} oninput={onSlugInput} placeholder="filled in from the name" />
+        <input
+          class="mono"
+          bind:value={fSlug}
+          oninput={onSlugInput}
+          placeholder="filled in from the name"
+          disabled={fAdopt && existing !== null}
+        />
       </label>
+      {#if existing}
+        <div class="setting">
+          <label class="check">
+            <input type="checkbox" bind:checked={fAdopt} onchange={onAdoptChange} />
+            Use the existing <code>{folderName(existing.path)}</code> folder
+          </label>
+          <button
+            class="info-btn"
+            type="button"
+            aria-label="About the existing folder"
+            aria-expanded={existingInfo}
+            onclick={() => (existingInfo = !existingInfo)}>i</button
+          >
+        </div>
+        <p class="muted hint">
+          Another tool already made this folder. Its chats and settings carry over{existing.signed_in
+            ? ", and it's already signed in"
+            : ""}.
+        </p>
+        {#if existingInfo}
+          <p class="muted hint">
+            The profile's id becomes <code>{existing.slug}</code> and Claude opens with
+            <code class="wrap">{existing.path}</code>. Deleting the profile later with its data also deletes this folder.
+          </p>
+        {/if}
+      {/if}
       <div class="field">Color <ColorPicker bind:value={fColor} /></div>
       <label
         >Copy MCP servers from
@@ -367,7 +446,9 @@
     </form>
     {#snippet actions()}
       <button onclick={() => (dialog = null)}>Cancel</button>
-      <button class="primary" type="submit" form="create">Create and sign in</button>
+      <button class="primary" type="submit" form="create"
+        >{fAdopt && existing?.signed_in ? "Create" : "Create and sign in"}</button
+      >
     {/snippet}
   </Modal>
 {:else if dialog?.kind === "edit"}
@@ -696,6 +777,9 @@
     margin: 6px 0 0 26px;
     font-size: 12px;
     max-width: 560px;
+  }
+  .wrap {
+    word-break: break-all;
   }
   .path {
     font-size: 12px;

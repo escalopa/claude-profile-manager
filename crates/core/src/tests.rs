@@ -126,6 +126,58 @@ fn create_never_reuses_a_foreign_folder() {
 }
 
 #[test]
+fn finds_another_tools_folder_to_adopt() {
+    let m = mgr();
+    let app_data = m.platform().app_data_dir().unwrap();
+    // Made by another tool, spelled its own way, and signed in.
+    let foreign = app_data.join("Claude-Dev");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(
+        foreign.join("config.json"),
+        r#"{"lastKnownAccountUuid":"acct-9"}"#,
+    )
+    .unwrap();
+    let case_insensitive = app_data.join("Claude-dev").is_dir();
+
+    let found = m.existing_folder("Dev", None).unwrap();
+    if !case_insensitive {
+        // `Claude-dev` is a different, missing folder here.
+        assert_eq!(found, None);
+        fs::rename(&foreign, app_data.join("Claude-dev")).unwrap();
+    }
+    let found = m.existing_folder("Dev", None).unwrap().unwrap();
+    assert_eq!(found.slug, "dev");
+    assert!(found.signed_in);
+    if case_insensitive {
+        assert_eq!(found.path, foreign);
+    }
+    // A typed id wins over the name, and unknown or invalid ids find nothing.
+    assert_eq!(
+        m.existing_folder("Work", Some("dev"))
+            .unwrap()
+            .unwrap()
+            .slug,
+        "dev"
+    );
+    assert_eq!(m.existing_folder("Work", None).unwrap(), None);
+    assert_eq!(m.existing_folder("Dev", Some("No Spaces")).unwrap(), None);
+
+    let p = m
+        .create(
+            "Dev",
+            CreateOptions {
+                slug: Some(found.slug),
+                adopt: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(!m.needs_sign_in(&m.resolve(&p.slug).unwrap()));
+    // Once a profile uses it, it's no longer offered.
+    assert_eq!(m.existing_folder("Dev", None).unwrap(), None);
+}
+
+#[test]
 fn create_with_non_latin_name_gets_generic_slug() {
     let m = mgr();
     assert_eq!(create(&m, "Работа").slug, "profile");

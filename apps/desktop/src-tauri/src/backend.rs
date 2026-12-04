@@ -12,7 +12,7 @@ use cpm_core::manager::{Confidence, CreateOptions, LaunchOutcome};
 use cpm_core::platform::ClaudeInstall;
 use cpm_core::process::Owner;
 use cpm_core::signin::SignInSession;
-use cpm_core::{Manager, Platform, Profile, ProfileView};
+use cpm_core::{Error, ExistingFolder, Manager, Platform, Profile, ProfileView};
 use serde::Serialize;
 
 pub type R<T> = Result<T, String>;
@@ -144,6 +144,7 @@ impl<P: Platform> Backend<P> {
         slug: Option<String>,
         color: Option<String>,
         copy_mcp_from: Option<String>,
+        adopt: bool,
     ) -> R<Profile> {
         let blank = |s: Option<String>| s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         self.m
@@ -153,10 +154,21 @@ impl<P: Platform> Backend<P> {
                     slug: blank(slug),
                     color: blank(color),
                     copy_mcp_from: blank(copy_mcp_from),
-                    adopt: false,
+                    adopt,
                 },
             )
-            .map_err(e)
+            .map_err(|err| match err {
+                // The CLI's `--adopt` means nothing here, the dialog has a checkbox.
+                Error::DataDirExists(dir) => format!(
+                    "the folder {} already exists. Tick \u{201c}Use the existing folder\u{201d} or pick another id",
+                    dir.display()
+                ),
+                other => e(other),
+            })
+    }
+
+    pub fn existing_folder(&self, name: &str, slug: Option<&str>) -> R<Option<ExistingFolder>> {
+        self.m.existing_folder(name, slug).map_err(e)
     }
 
     pub fn settings(&self) -> R<Settings> {
@@ -426,7 +438,13 @@ mod tests {
     fn crud_and_rows() {
         let b = backend();
         let p = b
-            .create("Work".into(), Some("  ".into()), Some("".into()), None)
+            .create(
+                "Work".into(),
+                Some("  ".into()),
+                Some("".into()),
+                None,
+                false,
+            )
             .unwrap();
         assert_eq!(
             p.slug, "work",
@@ -456,7 +474,7 @@ mod tests {
             .contains("CLAUDE_CONFIG_DIR"));
         assert!(b.list().unwrap()[1].view.target.display_name() == "Acme");
         assert!(b
-            .create("acme".into(), None, None, None)
+            .create("acme".into(), None, None, None, false)
             .unwrap_err()
             .contains("already exists"));
         b.delete("work", true).unwrap();
@@ -464,9 +482,29 @@ mod tests {
     }
 
     #[test]
+    fn adopts_another_tools_folder() {
+        let b = backend();
+        let dir = b.m.platform().app_data_dir().unwrap().join("Claude-dev");
+        std::fs::create_dir_all(&dir).unwrap();
+        let found = b.existing_folder("Dev", None).unwrap().unwrap();
+        assert_eq!(found.slug, "dev");
+        assert!(!found.signed_in);
+        // Without the checkbox a typed id that clashes says what to do in the app.
+        let err = b
+            .create("Dev".into(), Some("dev".into()), None, None, false)
+            .unwrap_err();
+        assert!(err.contains("Use the existing folder"), "{err}");
+        assert!(!err.contains("--adopt"), "{err}");
+        let p = b
+            .create("Dev".into(), Some("dev".into()), None, None, true)
+            .unwrap();
+        assert_eq!(p.slug, "dev");
+    }
+
+    #[test]
     fn status_labels_use_display_names() {
         let b = backend();
-        b.create("Work".into(), None, None, None).unwrap();
+        b.create("Work".into(), None, None, None, false).unwrap();
         b.launch("default").unwrap();
         b.launch("work").unwrap();
         let s = b.status().unwrap();
@@ -477,8 +515,9 @@ mod tests {
     #[test]
     fn sign_in_session_lifecycle() {
         let b = backend();
-        b.create("Work".into(), None, None, None).unwrap();
-        b.create("Personal".into(), None, None, None).unwrap();
+        b.create("Work".into(), None, None, None, false).unwrap();
+        b.create("Personal".into(), None, None, None, false)
+            .unwrap();
         b.launch("personal").unwrap();
         let blockers = b.sign_in_blockers("Work").unwrap();
         assert_eq!(blockers.len(), 1);
@@ -506,7 +545,7 @@ mod tests {
     #[test]
     fn cancel_all_reopens_windows_on_quit() {
         let b = backend();
-        b.create("Work".into(), None, None, None).unwrap();
+        b.create("Work".into(), None, None, None, false).unwrap();
         b.launch("default").unwrap();
         b.sign_in_begin("work").unwrap();
         assert_eq!(b.status().unwrap().instances.len(), 1);

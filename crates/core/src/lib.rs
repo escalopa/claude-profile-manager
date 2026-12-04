@@ -23,7 +23,8 @@ pub mod terminal;
 
 pub use error::{Error, Result};
 pub use manager::{
-    CreateOptions, FrameTarget, LaunchOutcome, Manager, ProfileView, QuickItem, Status,
+    CreateOptions, ExistingFolder, FrameTarget, LaunchOutcome, Manager, ProfileView, QuickItem,
+    Status,
 };
 pub use model::{Profile, Target};
 pub use platform::system::SystemPlatform;
