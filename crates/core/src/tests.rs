@@ -463,3 +463,14 @@ fn doctor_ok_on_clean_setup() {
     let checks = doctor::run(&m).unwrap();
     assert!(checks.iter().all(|c| c.level == Level::Ok), "{checks:#?}");
 }
+
+#[test]
+fn suggest_slug_matches_create() {
+    let m = mgr();
+    assert_eq!(m.suggest_slug("  ").unwrap(), "");
+    assert_eq!(m.suggest_slug("My Work").unwrap(), "my-work");
+    create(&m, "My Work");
+    // Taken: the suggestion moves on, exactly as create would.
+    assert_eq!(m.suggest_slug("my work!").unwrap(), "my-work-2");
+    assert_eq!(m.suggest_slug("Работа").unwrap(), "profile");
+}

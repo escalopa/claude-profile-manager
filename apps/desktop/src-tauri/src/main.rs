@@ -44,6 +44,11 @@ async fn create_profile(
 }
 
 #[tauri::command]
+async fn suggest_slug(b: State<'_, B>, name: String) -> R<String> {
+    blocking(&b, move |b| b.suggest_slug(&name)).await
+}
+
+#[tauri::command]
 async fn rename_profile(b: State<'_, B>, ident: String, new_name: String) -> R<Profile> {
     blocking(&b, move |b| b.rename(&ident, &new_name)).await
 }
@@ -143,6 +148,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_profiles,
             create_profile,
+            suggest_slug,
             rename_profile,
             set_color,
             delete_profile,

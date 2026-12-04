@@ -75,6 +75,7 @@ export const api = {
   status: () => invoke<StatusView>("get_status"),
   create: (name: string, slug: string, color: string, copyMcpFrom: string) =>
     invoke<Profile>("create_profile", { name, slug, color, copyMcpFrom }),
+  suggestSlug: (name: string) => invoke<string>("suggest_slug", { name }),
   rename: (ident: string, newName: string) => invoke<Profile>("rename_profile", { ident, newName }),
   setColor: (ident: string, color: string | null) => invoke<Profile>("set_color", { ident, color }),
   delete: (ident: string, purge: boolean) => invoke<Profile>("delete_profile", { ident, purge }),
