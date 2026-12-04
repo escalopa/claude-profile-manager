@@ -134,6 +134,34 @@ fn detach(c: &mut Command) {
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    stop_inheriting_own_stdio();
+}
+
+/// Windows passes every inheritable handle of ours to the child, not just the
+/// ones set on the `Command`. Our own stdin/stdout/stderr are inheritable when
+/// they came from a pipe (a script, a test harness), so Claude would keep that
+/// pipe open and whoever reads our output would hang until Claude quits.
+/// The child gets null stdio explicitly, so it never needs ours.
+#[cfg(windows)]
+fn stop_inheriting_own_stdio() {
+    use std::ffi::c_void;
+    const STD_HANDLES: [u32; 3] = [-10i32 as u32, -11i32 as u32, -12i32 as u32];
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    for which in STD_HANDLES {
+        // SAFETY: plain Win32 calls on our own process's standard handles; an
+        // invalid or missing handle just makes SetHandleInformation fail.
+        unsafe {
+            let h = GetStdHandle(which);
+            if !h.is_null() && h as isize != -1 {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
 }
 
 #[cfg(unix)]
