@@ -47,6 +47,8 @@ Use two different Claude accounts, called **A** and **B** below.
 | D14 | Settings → **Show profiles in the menu bar** on, open the menu bar / tray menu | Every profile with its colour, filled dot for running ones. Clicking one opens it. **New profile…** opens the window with the create dialog |
 | D15 | Close the window with the tray on | App keeps running in the tray. Clicking the Dock icon (macOS) or **Open Claude Profiles** brings the window back. **Quit** exits |
 | D16 | Settings → **Keyboard shortcuts** on, press ⌥⌘2 (Ctrl+Alt+2) in another app | Profile 2 opens or comes forward. Rows show the shortcut, the tray menu lists it |
+| D17 | Settings → **Show each profile's colour in its Dock icon** on, open a coloured profile | macOS: its Dock icon is Claude's in the profile colour, sign-in kept. Linux: app menu has "Claude (Name)" with that icon, the dock shows it. Windows: its own taskbar button with the coloured icon |
+| D18 | With D17 on, let Claude update, then open the profile again | macOS: the copy is refreshed and still coloured. `cpm status` shows no stray default instance |
 
 ## macOS
 

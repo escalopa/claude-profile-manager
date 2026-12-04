@@ -59,9 +59,12 @@ export interface Settings {
   tray_place: string;
   shortcuts: boolean;
   shortcut_label: string;
+  dock_icons: boolean;
+  dock_place: string;
+  dock_info: string;
 }
 
-export type SettingKey = "window-frames" | "tray" | "shortcuts";
+export type SettingKey = "window-frames" | "tray" | "shortcuts" | "dock-icons";
 
 export interface Check {
   level: "ok" | "warn" | "fail";

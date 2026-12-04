@@ -97,8 +97,15 @@ The CLI and the app share the same files, so you can use both at once.
 
 **Coloured window frames (macOS).** While the app runs, it draws a thin border and a name tag in each profile's
 colour around that profile's Claude windows, so you can tell them apart. Claude itself is not changed. Turn it off
-in **Settings**, or `cpm config set window-frames off`. The Dock icon stays Claude's for every
-profile, because macOS doesn't let another app change it ([why](docs/recolouring.md)).
+in **Settings**, or `cpm config set window-frames off`.
+
+**Coloured Dock and taskbar icons.** Turn on **Show each profile's colour in its Dock icon** in **Settings** (or
+`cpm config set dock-icons on`) and each coloured profile shows Claude's icon in its own colour. Off by default.
+Claude is never patched or re-signed. How it works on each system ([details](docs/recolouring.md)):
+- **macOS:** the profile runs from its own copy of Claude.app with a custom Finder icon. The copy is an APFS clone, so
+  it takes almost no disk space. It keeps Claude's signature and your sign-in, and is refreshed when Claude updates.
+- **Linux:** each profile gets an app menu entry with the coloured icon, and its windows are matched to it.
+- **Windows:** while the app runs, each profile's windows get their own taskbar button and the coloured icon.
 
 **Menu bar / system tray.** Every profile is listed with its colour (a filled dot while it runs), one click opens it.
 The menu also has **New profile…**, **Open Claude Profiles** and **Quit**. With it on, closing the window keeps the
@@ -117,6 +124,7 @@ cpm config set claude-path "/Applications/Claude.app"   # if auto-detection fail
 cpm config set window-frames off                         # no coloured frames around Claude windows
 cpm config set tray off                                  # no menu bar / tray icon, closing the window quits
 cpm config set shortcuts on                              # global shortcuts for profiles 1 to 9
+cpm config set dock-icons on                             # each profile's colour in its Dock / taskbar icon
 cpm color work blue
 cpm note work "me@company.com"                          # your own label, shown in the list (cpm never reads the email)
 cpm create "Client" --copy-mcp-from default             # copy MCP servers once

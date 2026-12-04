@@ -65,6 +65,21 @@ pub struct Backend<P: Platform> {
     sessions: Mutex<HashMap<String, SignInSession>>,
 }
 
+#[cfg(target_os = "macos")]
+const DOCK_INFO: &str = "Each coloured profile shows Claude's icon in its own colour in the Dock. \
+    To do this, the profile runs from its own copy of Claude. The copy takes almost no disk space, \
+    keeps Claude's signature and your sign-in, and is refreshed when Claude updates. \
+    Open profiles change the next time they open.";
+#[cfg(windows)]
+const DOCK_INFO: &str =
+    "Each coloured profile gets its own taskbar button with Claude's icon in its \
+    colour. This works while this app is running. Claude itself is not changed.";
+#[cfg(all(unix, not(target_os = "macos")))]
+const DOCK_INFO: &str =
+    "Each coloured profile gets Claude's icon in its colour in the taskbar or dock, \
+    and its own entry in your app menu. Open profiles change the next time they open. \
+    Claude itself is not changed.";
+
 /// Settings the desktop app shows.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Settings {
@@ -77,6 +92,12 @@ pub struct Settings {
     pub shortcuts: bool,
     /// How the global shortcut modifiers are written, e.g. `⌥⌘` (followed by the digit).
     pub shortcut_label: String,
+    /// Each coloured profile gets Claude's icon in its colour.
+    pub dock_icons: bool,
+    /// Where those icons show: "Dock" or "taskbar".
+    pub dock_place: String,
+    /// What turning them on does on this OS.
+    pub dock_info: String,
 }
 
 impl<P: Platform> Backend<P> {
@@ -152,6 +173,14 @@ impl<P: Platform> Backend<P> {
             .to_string(),
             shortcuts: cfg.shortcuts(),
             shortcut_label: crate::shortcuts::LABEL.to_string(),
+            dock_icons: cfg.dock_icons(),
+            dock_place: if cfg!(target_os = "macos") {
+                "Dock"
+            } else {
+                "taskbar"
+            }
+            .to_string(),
+            dock_info: DOCK_INFO.to_string(),
         })
     }
 
@@ -160,6 +189,12 @@ impl<P: Platform> Backend<P> {
             .set_config(key, Some(if on { "on" } else { "off" }))
             .map_err(e)?;
         self.settings()
+    }
+
+    /// Windows: gives running profiles' windows their own taskbar group and coloured icon.
+    #[cfg(windows)]
+    pub fn tag_windows(&self) {
+        let _ = self.m.tag_windows();
     }
 
     pub fn quick_list(&self) -> R<Vec<cpm_core::QuickItem>> {

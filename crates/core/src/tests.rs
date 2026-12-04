@@ -586,3 +586,189 @@ fn tray_and_shortcut_settings() {
     );
     assert_eq!(c.switch("nope"), None);
 }
+
+// ---- coloured Dock and taskbar icons -------------------------------------------
+
+fn coloured(m: &Manager<FakePlatform>, name: &str, color: &str) -> crate::Profile {
+    m.create(
+        name,
+        CreateOptions {
+            color: Some(color.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn dock_icons_are_off_by_default() {
+    let m = mgr();
+    m.platform().set_os(crate::platform::Os::Macos);
+    m.platform().install_mac_bundle("1.0");
+    coloured(&m, "Work", "blue");
+    m.launch("work").unwrap();
+    assert!(m.platform().clones().is_empty());
+    let args = arg_strings(&m);
+    assert!(args[0]
+        .iter()
+        .any(|a| a.ends_with("Applications/Claude.app")));
+}
+
+#[test]
+fn mac_runs_a_coloured_copy_and_refreshes_it_after_updates() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Macos);
+    let install = fake.install_mac_bundle("1.0");
+    m.set_config("dock-icons", Some("on")).unwrap();
+    coloured(&m, "Work", "blue");
+
+    assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Started);
+    let dock = m.home().join("profiles/work/dock");
+    let app = dock.join("Claude Work.app");
+    assert_eq!(fake.clones(), vec![app.clone()]);
+    assert_eq!(fake.icons(), vec![(app.clone(), dock.join("icon.png"))]);
+    // Launched from the copy, and recognised as the profile.
+    assert!(arg_strings(&m)[0].contains(&app.to_string_lossy().into_owned()));
+    let inst = m.instances().unwrap();
+    assert_eq!(inst[0].owner, Owner::Profile("work".into()));
+    assert_eq!(inst[0].app.as_deref(), Some("work"));
+    // Can't delete it while its copy runs.
+    assert!(matches!(m.delete("work", true), Err(Error::Running(..))));
+
+    // A second launch only brings it forward: no new copy.
+    assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Focused);
+    assert_eq!(fake.clones().len(), 1);
+
+    // Quit, nothing changed: reused as is.
+    fake.kill(inst[0].pid);
+    m.launch("work").unwrap();
+    assert_eq!(fake.clones().len(), 1);
+    assert_eq!(fake.icons().len(), 1);
+
+    // The copy updated itself (the update wiped the icon): kept, icon set again.
+    fake.kill(m.instances().unwrap()[0].pid);
+    crate::platform::fake::write_bundle(&app, "1.1");
+    m.launch("work").unwrap();
+    assert_eq!(fake.clones().len(), 1);
+    assert_eq!(fake.icons().len(), 2);
+
+    // Claude itself updated to the same version: still nothing to copy.
+    fake.kill(m.instances().unwrap()[0].pid);
+    crate::platform::fake::write_bundle(&install.path, "1.1");
+    m.launch("work").unwrap();
+    assert_eq!(fake.clones().len(), 1);
+
+    // Claude updated past the copy: copied again.
+    fake.kill(m.instances().unwrap()[0].pid);
+    crate::platform::fake::write_bundle(&install.path, "1.2");
+    m.launch("work").unwrap();
+    assert_eq!(fake.clones().len(), 2);
+    assert_eq!(fake.icons().len(), 3);
+
+    // Rename while stopped: the copy follows the name.
+    fake.kill(m.instances().unwrap()[0].pid);
+    m.rename("work", "Job").unwrap();
+    m.launch("work").unwrap();
+    assert!(dock.join("Claude Job.app").exists());
+    assert!(!app.exists());
+}
+
+#[test]
+fn mac_copy_without_its_profile_is_a_certain_relaunch() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Macos);
+    fake.install_mac_bundle("1.0");
+    m.set_config("dock-icons", Some("on")).unwrap();
+    coloured(&m, "Work", "green");
+    m.launch("work").unwrap();
+    let pid = m.instances().unwrap()[0].pid;
+    let exe = m
+        .home()
+        .join("profiles/work/dock/Claude Work.app/Contents/MacOS/Claude");
+    // The update relaunched the copy with no flags: it opened the default data.
+    fake.kill(pid);
+    let lost = fake.add_process(Some(exe), &["Claude"]);
+    let status = m.status().unwrap();
+    assert_eq!(status.instances[0].owner, Owner::Default);
+    assert_eq!(status.suspects.len(), 1);
+    assert_eq!(status.suspects[0].slug, "work");
+    assert_eq!(status.suspects[0].default_pid, lost);
+    assert_eq!(status.suspects[0].confidence, Confidence::Certain);
+}
+
+#[test]
+fn turning_dock_icons_off_removes_unused_copies() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Macos);
+    fake.install_mac_bundle("1.0");
+    m.set_config("dock-icons", Some("on")).unwrap();
+    coloured(&m, "Work", "green");
+    m.launch("work").unwrap();
+    fake.kill(m.instances().unwrap()[0].pid);
+    let dock = m.home().join("profiles/work/dock");
+    assert!(dock.exists());
+    m.set_config("dock-icons", Some("off")).unwrap();
+    assert!(!dock.exists());
+    // Uncoloured profiles never get one.
+    m.set_config("dock-icons", Some("on")).unwrap();
+    create(&m, "Plain");
+    m.launch("plain").unwrap();
+    assert!(!m.home().join("profiles/plain/dock").exists());
+}
+
+#[test]
+fn linux_gets_a_window_class_and_a_launcher() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Linux);
+    m.set_config("dock-icons", Some("on")).unwrap();
+    coloured(&m, "Work", "teal");
+    let launcher = fake.root().join("applications/cpm-work.desktop");
+    // Written as soon as the profile exists, so it shows in the app menu.
+    let entry = fs::read_to_string(&launcher).unwrap();
+    assert!(entry.contains("StartupWMClass=cpm-work"));
+    assert!(entry.contains("--class=cpm-work"));
+    assert!(entry.contains("CHROME_DESKTOP=cpm-work.desktop"));
+    assert!(m.home().join("profiles/work/dock/icon.png").is_file());
+
+    m.launch("work").unwrap();
+    let cmd = &fake.spawned()[0];
+    assert!(cmd.args.iter().any(|a| a == "--class=cpm-work"));
+    assert!(cmd
+        .env
+        .iter()
+        .any(|(k, v)| k == "CHROME_DESKTOP" && v == "cpm-work.desktop"));
+
+    // Removing the colour, or the profile, removes the launcher.
+    fake.kill(m.instances().unwrap()[0].pid);
+    m.set_color("work", None).unwrap();
+    assert!(!launcher.exists());
+    m.set_color("work", Some("teal")).unwrap();
+    assert!(launcher.exists());
+    m.delete("work", true).unwrap();
+    assert!(!launcher.exists());
+}
+
+#[test]
+fn windows_tags_running_coloured_profiles() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Windows);
+    m.set_config("dock-icons", Some("on")).unwrap();
+    coloured(&m, "Work", "purple");
+    create(&m, "Plain");
+    m.launch("work").unwrap();
+    m.launch("plain").unwrap();
+    m.tag_windows().unwrap();
+    let tagged = fake.tagged();
+    assert_eq!(tagged.len(), 1);
+    assert_eq!(tagged[0].1.app_id, "cpm.work");
+    assert_eq!(tagged[0].1.name, "Claude (Work)");
+    let ico = fs::read(&tagged[0].1.icon).unwrap();
+    assert_eq!(&ico[..4], [0, 0, 1, 0]);
+    // No extra arguments on Windows.
+    assert_eq!(fake.spawned()[0].args.len(), 1);
+}

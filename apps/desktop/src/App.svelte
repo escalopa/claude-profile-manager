@@ -449,6 +449,12 @@
         : "Available on macOS only for now.",
       !s.window_frames_supported,
     )}
+    {@render setting(
+      "dock-icons",
+      s.dock_icons,
+      `Show each profile's colour in its ${s.dock_place} icon`,
+      s.dock_info,
+    )}
     {#snippet actions()}
       <button onclick={openDoctor}>Run diagnostics…</button>
       <button class="primary" onclick={() => (dialog = null)}>Done</button>

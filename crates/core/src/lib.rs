@@ -6,8 +6,10 @@
 //! unmodified Claude binary is always the one launched.
 
 pub mod account;
+pub mod dock;
 pub mod doctor;
 pub mod error;
+pub mod icon;
 pub mod launch;
 pub mod manager;
 pub mod model;

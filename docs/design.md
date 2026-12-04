@@ -12,7 +12,9 @@ Status: **approved 2026-12-03** (decisions recorded in [PLAN.md](PLAN.md)). Inpu
   `create`, `list`, `rename`, `delete`, `launch`, plus `login` (safe first sign-in) and `status`/`doctor`.
 
 **Non-goals**
-- Modifying, cloning, re-signing, or patching Claude Desktop (rule F1).
+- Modifying, re-signing, or patching Claude Desktop (rule F1). The one exception is opt-in: with coloured
+  Dock icons on, macOS runs each coloured profile from an APFS clone of Claude.app, unmodified, with a Finder icon
+  outside the code seal (see [recolouring.md](recolouring.md)).
 - Reading or moving auth tokens, cookies, or passwords. The tool only manages directories and processes.
 - Syncing chats/projects between accounts (they are server-side).
 
@@ -98,7 +100,9 @@ If no such metadata exists, the check is skipped and the result says so.
 ## 5. Updates (F4)
 
 - The tool never updates Claude. The official updater updates the single installed app in place.
-  There are no clones, so no drift (F1).
+  By default there are no clones, so no drift (F1). With coloured Dock icons on (macOS), a profile's clone is
+  copied again at its next launch once Claude has updated past it. A clone that updated itself and relaunched
+  without its profile is recognised by its path and reported as a certain relaunch, so `cpm fix` repairs it.
 - When an update relaunch brings a profile back as the default instance, `cpm status` shows it:
   the core remembers which profiles it launched (pid + start time in `<cpmData>/state.json`). A
   profile that disappeared while a new flagless Claude started within a short window is reported as a

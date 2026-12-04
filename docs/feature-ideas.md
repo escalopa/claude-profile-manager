@@ -72,7 +72,6 @@ Effort: S (days), M (a week or so), L (more). Fit: how well it matches the rules
 |---|---|
 | Per-account **usage limits** display (Relaycat, twins) | Needs reading tokens or Claude's private data. CLAUDE.md allows reading only `lastKnownAccountUuid` |
 | **Auto-switch** to another account when a limit is hit | Reported to break Anthropic's terms (accounts used to get around limits), see U6 |
-| Separate **Dock icon** per profile on macOS | Only possible by cloning or wrapping Claude.app, which rule F1 forbids (see [recolouring.md](recolouring.md)) |
 | Recolouring Claude's own UI | Needs injection or patching, rejected in recolouring.md |
 | Shared chat history across profiles | Desktop chats live on Anthropic's servers per account. Nothing local to sync |
 

@@ -81,13 +81,18 @@ pub struct Config {
     /// can clash with other apps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcuts: Option<bool>,
+    /// Show each coloured profile's Claude with its own icon in the Dock or taskbar. Unset
+    /// means off, because on macOS it runs the profile from a copy of Claude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_icons: Option<bool>,
 }
 
 /// The on/off settings: config key, and the value used when unset.
-pub const SWITCHES: [(&str, bool); 3] = [
+pub const SWITCHES: [(&str, bool); 4] = [
     ("window-frames", true),
     ("tray", true),
     ("shortcuts", false),
+    ("dock-icons", false),
 ];
 
 impl Config {
@@ -103,12 +108,17 @@ impl Config {
         self.shortcuts.unwrap_or(false)
     }
 
+    pub fn dock_icons(&self) -> bool {
+        self.dock_icons.unwrap_or(false)
+    }
+
     /// The stored value of an on/off setting (`None` when unset), by config key.
     pub fn switch(&self, key: &str) -> Option<Option<bool>> {
         Some(match key {
             "window-frames" => self.window_frames,
             "tray" => self.tray,
             "shortcuts" => self.shortcuts,
+            "dock-icons" => self.dock_icons,
             _ => return None,
         })
     }

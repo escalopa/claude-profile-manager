@@ -1,6 +1,7 @@
 //! Menu bar (macOS) / system tray menu: every profile with its colour and running state,
 //! one click to open it. A background thread rebuilds the menu only when the list, the
-//! running state or the settings change.
+//! running state or the settings change. On Windows the same loop gives profile windows
+//! their coloured taskbar icon.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -35,6 +36,9 @@ pub fn start(app: AppHandle, backend: B) {
         let mut shown: Option<TrayState> = None;
         loop {
             let forced = REFRESH.swap(false, Ordering::Relaxed);
+            // New Claude windows appear at any time, so they're tagged on every poll.
+            #[cfg(windows)]
+            backend.tag_windows();
             if let Ok(state) = backend.tray_state() {
                 if forced || shown.as_ref() != Some(&state) {
                     if let Err(e) = apply(&app, &state) {
