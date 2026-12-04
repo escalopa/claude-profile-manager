@@ -22,6 +22,9 @@ pub enum Error {
     #[error("unknown color '{0}' (choose one of: {colors})", colors = crate::model::COLORS.join(", "))]
     InvalidColor(String),
 
+    #[error("the note is too long, keep it under {0} characters")]
+    NoteTooLong(usize),
+
     #[error("the data folder {0} already exists. Pass --adopt to use it as this profile's data, or pick another id")]
     DataDirExists(PathBuf),
 

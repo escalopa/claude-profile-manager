@@ -8,6 +8,7 @@ export type ProfileTarget =
       slug: string;
       name: string;
       color?: string | null;
+      note?: string | null;
       created_at: string;
       signed_in_at: string | null;
     };
@@ -85,6 +86,7 @@ export const api = {
   suggestSlug: (name: string) => invoke<string>("suggest_slug", { name }),
   rename: (ident: string, newName: string) => invoke<Profile>("rename_profile", { ident, newName }),
   setColor: (ident: string, color: string | null) => invoke<Profile>("set_color", { ident, color }),
+  setNote: (ident: string, note: string | null) => invoke<Profile>("set_note", { ident, note }),
   delete: (ident: string, purge: boolean) => invoke<Profile>("delete_profile", { ident, purge }),
   launch: (ident: string) => invoke<"started" | "focused">("launch_profile", { ident }),
   doctor: () => invoke<Check[]>("run_doctor"),

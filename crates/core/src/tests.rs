@@ -506,3 +506,28 @@ fn frame_targets_follow_colour_and_setting() {
         Err(Error::InvalidConfigValue { .. })
     ));
 }
+
+#[test]
+fn note_is_trimmed_cleared_and_limited() {
+    let m = mgr();
+    create(&m, "Work");
+    let p = m.set_note("work", Some("  me@corp.com ")).unwrap();
+    assert_eq!(p.note.as_deref(), Some("me@corp.com"));
+    // Survives a reload from disk.
+    match m.resolve("work").unwrap() {
+        Target::Profile(p) => assert_eq!(p.note.as_deref(), Some("me@corp.com")),
+        Target::Default => panic!("expected a profile"),
+    }
+    assert_eq!(m.set_note("work", Some("   ")).unwrap().note, None);
+    m.set_note("work", Some("x")).unwrap();
+    assert_eq!(m.set_note("work", None).unwrap().note, None);
+    let long = "a".repeat(crate::manager::NOTE_MAX + 1);
+    assert!(matches!(
+        m.set_note("work", Some(&long)),
+        Err(Error::NoteTooLong(_))
+    ));
+    assert!(matches!(
+        m.set_note("default", Some("x")),
+        Err(Error::DefaultImmutable(_))
+    ));
+}

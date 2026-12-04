@@ -63,6 +63,11 @@ enum Command {
     Rename { profile: String, new_name: String },
     /// Set a profile's color, or `none` to clear it
     Color { profile: String, color: String },
+    /// Label a profile, e.g. with its account's email. Omit the text to clear it
+    Note {
+        profile: String,
+        text: Option<String>,
+    },
     /// Delete a profile; its data goes to the trash unless --purge
     #[command(visible_alias = "rm")]
     Delete {
@@ -171,6 +176,14 @@ fn run(m: &M, cmd: Command) -> Res {
             println!("Renamed to '{}' (id {} unchanged).", p.name, p.slug);
             Ok(ExitCode::SUCCESS)
         }
+        Command::Note { profile, text } => {
+            let p = m.set_note(&profile, text.as_deref())?;
+            match p.note {
+                Some(n) => println!("'{}' note: {n}", p.name),
+                None => println!("'{}' note cleared.", p.name),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Color { profile, color } => {
             let c = (!color.eq_ignore_ascii_case("none")).then_some(color.as_str());
             let p = m.set_color(&profile, c)?;
@@ -245,7 +258,7 @@ fn list(m: &M, json: bool) -> Res {
         print_json(&views)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let rows: Vec<[String; 4]> = views
+    let rows: Vec<[String; 5]> = views
         .iter()
         .map(|v| {
             [
@@ -256,11 +269,15 @@ fn list(m: &M, json: bool) -> Res {
                     .as_deref()
                     .map(|a| short(a).to_string())
                     .unwrap_or_else(|| "-".into()),
+                match &v.target {
+                    Target::Profile(p) => p.note.clone().unwrap_or_default(),
+                    Target::Default => String::new(),
+                },
             ]
         })
         .collect();
-    let header = ["ID", "NAME", "STATUS", "ACCOUNT"].map(String::from);
-    let mut w = [0usize; 4];
+    let header = ["ID", "NAME", "STATUS", "ACCOUNT", "NOTE"].map(String::from);
+    let mut w = [0usize; 5];
     for r in std::iter::once(&header).chain(&rows) {
         for (i, c) in r.iter().enumerate() {
             w[i] = w[i].max(c.chars().count());
@@ -288,6 +305,9 @@ fn info(m: &M, ident: &str, json: bool) -> Res {
     if let Target::Profile(p) = &v.target {
         if let Some(c) = &p.color {
             println!("Color:    {c}");
+        }
+        if let Some(n) = &p.note {
+            println!("Note:     {n}");
         }
         println!("Created:  {}", p.created_at.format("%Y-%m-%d %H:%M UTC"));
     }

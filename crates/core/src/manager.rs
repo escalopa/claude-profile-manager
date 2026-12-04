@@ -23,6 +23,8 @@ use crate::store::Store;
 const REGISTRY: &str = "profiles.json";
 const STATE: &str = "state.json";
 const CONFIG: &str = "config.json";
+/// Longest note a profile can carry, in characters.
+pub const NOTE_MAX: usize = 80;
 
 /// Overrides Claude detection, mainly for tests.
 pub const ENV_CLAUDE_PATH: &str = "CPM_CLAUDE_PATH";
@@ -294,6 +296,7 @@ impl<P: Platform> Manager<P> {
             name: name.to_string(),
             color: opts.color,
             created_at: Utc::now(),
+            note: None,
             signed_in_at: None,
         };
         let target = Target::Profile(profile.clone());
@@ -386,6 +389,17 @@ impl<P: Platform> Manager<P> {
             validate_color(c)?;
         }
         self.update_profile(ident, |p| p.color = color.map(str::to_string))
+    }
+
+    /// Sets the user's own label for a profile, such as the account's email. Empty clears it.
+    pub fn set_note(&self, ident: &str, note: Option<&str>) -> Result<Profile> {
+        let note = note.map(str::trim).filter(|n| !n.is_empty());
+        if let Some(n) = note {
+            if n.chars().count() > NOTE_MAX {
+                return Err(Error::NoteTooLong(NOTE_MAX));
+            }
+        }
+        self.update_profile(ident, |p| p.note = note.map(str::to_string))
     }
 
     fn update_profile(&self, ident: &str, f: impl FnOnce(&mut Profile)) -> Result<Profile> {

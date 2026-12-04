@@ -198,6 +198,22 @@ fn create_list_rename_delete() {
         .stdout(contains("work-acme"))
         .stdout(contains("Claude-work-acme"));
 
+    env.cpm()
+        .args(["note", "acme", "me@acme.com"])
+        .assert()
+        .success();
+    env.cpm()
+        .args(["list"])
+        .assert()
+        .success()
+        .stdout(contains("NOTE"))
+        .stdout(contains("me@acme.com"));
+    env.cpm()
+        .args(["note", "acme"])
+        .assert()
+        .success()
+        .stdout(contains("cleared"));
+
     // No TTY and no --yes: refuse instead of deleting silently.
     env.cpm()
         .args(["delete", "acme"])

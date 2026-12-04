@@ -91,6 +91,7 @@ profile, because macOS doesn't let another app change it ([why](docs/recolouring
 cpm config set claude-path "/Applications/Claude.app"   # if auto-detection fails
 cpm config set window-frames off                         # no coloured frames around Claude windows
 cpm color work blue
+cpm note work "me@company.com"                          # your own label, shown in the list (cpm never reads the email)
 cpm create "Client" --copy-mcp-from default             # copy MCP servers once
 ```
 
@@ -98,6 +99,7 @@ cpm create "Client" --copy-mcp-from default             # copy MCP servers once
 
 - [Research: how Claude Desktop stores data](docs/research.md)
 - [Existing solutions and why they fail](docs/existing-solutions.md)
+- [UX review](docs/ux-review.md) and [feature ideas from real use cases](docs/feature-ideas.md)
 - [Design](docs/design.md) · [Plan](docs/PLAN.md)
 - [Telling profile windows apart by colour](docs/recolouring.md)
 - [macOS test report](docs/test-report-macos.md) · [Manual test checklist (Windows, Linux)](docs/manual-testing.md)

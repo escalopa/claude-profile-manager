@@ -74,6 +74,11 @@ async fn set_color(b: State<'_, B>, ident: String, color: Option<String>) -> R<P
 }
 
 #[tauri::command]
+async fn set_note(b: State<'_, B>, ident: String, note: Option<String>) -> R<Profile> {
+    blocking(&b, move |b| b.set_note(&ident, note.as_deref())).await
+}
+
+#[tauri::command]
 async fn delete_profile(b: State<'_, B>, ident: String, purge: bool) -> R<Profile> {
     blocking(&b, move |b| b.delete(&ident, purge)).await
 }
@@ -176,6 +181,7 @@ fn main() {
             set_window_frames,
             rename_profile,
             set_color,
+            set_note,
             delete_profile,
             launch_profile,
             get_status,

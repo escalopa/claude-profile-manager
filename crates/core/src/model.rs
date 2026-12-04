@@ -38,6 +38,9 @@ pub struct Profile {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// A label the user types, such as the account's email. cpm never fills it in itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub signed_in_at: Option<DateTime<Utc>>,

@@ -166,6 +166,10 @@ impl<P: Platform> Backend<P> {
             .map_err(e)
     }
 
+    pub fn set_note(&self, ident: &str, note: Option<&str>) -> R<Profile> {
+        self.m.set_note(ident, note).map_err(e)
+    }
+
     pub fn delete(&self, ident: &str, purge: bool) -> R<Profile> {
         self.m.delete(ident, purge).map_err(e)
     }
@@ -357,6 +361,12 @@ mod tests {
         b.rename("work", "Acme").unwrap();
         b.set_color("work", Some("blue")).unwrap();
         b.set_color("work", Some("")).unwrap();
+        b.set_note("work", Some(" me@acme.com ")).unwrap();
+        let note = match &b.list().unwrap()[1].view.target {
+            cpm_core::Target::Profile(p) => p.note.clone(),
+            cpm_core::Target::Default => None,
+        };
+        assert_eq!(note.as_deref(), Some("me@acme.com"));
         assert!(b.list().unwrap()[1].view.target.display_name() == "Acme");
         assert!(b
             .create("acme".into(), None, None, None)

@@ -91,6 +91,7 @@ mod tests {
             name: "Work".into(),
             color: None,
             created_at: chrono::Utc::now(),
+            note: None,
             signed_in_at: None,
         });
         store.write("profiles.json", &reg).unwrap();

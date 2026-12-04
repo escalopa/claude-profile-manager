@@ -25,7 +25,7 @@
     | { kind: "create" }
     | { kind: "edit"; row: ProfileRow }
     | { kind: "delete"; row: ProfileRow }
-    | { kind: "signin"; row: ProfileRow }
+    | { kind: "signin"; ident: string; name: string; note: string | null }
     | { kind: "doctor"; checks: Check[] | null }
     | null;
   let dialog: Dialog = $state(null);
@@ -34,6 +34,7 @@
   let fName = $state("");
   let fSlug = $state("");
   let fColor = $state("");
+  let fNote = $state("");
   let fCopy = $state("");
   let fPurge = $state(false);
   let fConfirm = $state("");
@@ -116,6 +117,7 @@
     if (row.target.kind !== "profile") return;
     fName = row.target.name;
     fColor = row.target.color ?? "";
+    fNote = row.target.note ?? "";
     fError = "";
     dialog = { kind: "edit", row };
   }
@@ -123,6 +125,11 @@
     fPurge = false;
     fConfirm = fError = "";
     dialog = { kind: "delete", row };
+  }
+  function openSignIn(row: ProfileRow) {
+    // The default profile can't carry a note, so it gets none (null).
+    const note = row.target.kind === "profile" ? (row.target.note ?? "") : null;
+    dialog = { kind: "signin", ident: slugOf(row.target), name: nameOf(row.target), note };
   }
   async function openDoctor() {
     dialog = { kind: "doctor", checks: null };
@@ -139,8 +146,8 @@
     e.preventDefault();
     try {
       const p = await api.create(fName, fSlug, fColor, fCopy);
-      dialog = null;
-      show(`Created “${p.name}”. Sign it in next.`);
+      // Setting up a profile is one job: go straight on to signing it in.
+      dialog = { kind: "signin", ident: p.slug, name: p.name, note: "" };
       refresh();
     } catch (err) {
       fError = errText(err);
@@ -154,6 +161,7 @@
     try {
       if (fName.trim() !== t.name) await api.rename(t.slug, fName);
       if (fColor !== (t.color ?? "")) await api.setColor(t.slug, fColor || null);
+      if (fNote.trim() !== (t.note ?? "")) await api.setNote(t.slug, fNote.trim() || null);
       dialog = null;
       refresh();
     } catch (err) {
@@ -182,6 +190,7 @@
     }
   }
 
+  const noteOf = (r: ProfileRow) => (r.target.kind === "profile" && r.target.note) || "";
   const colorOf = (r: ProfileRow) => (r.target.kind === "profile" && r.target.color) || "default";
   let others = $derived(profiles);
 </script>
@@ -236,32 +245,35 @@
               {#if row.target.kind === "default"}<span class="tag">your normal Claude</span>{/if}
             </div>
             <div class="meta muted">
-              <span class="pill" class:on={running}>{running ? "Running" : "Stopped"}</span>
-              {#if row.account_id}
-                <span title={row.account_id}>account {row.account_id.slice(0, 8)}</span>
-              {:else if row.needs_sign_in}
-                <span class="warn">not signed in</span>
+              {#if running}<span class="pill on">Running</span>{/if}
+              {#if row.needs_sign_in}
+                <span class="warn">Not signed in</span>
+              {:else if !noteOf(row)}
+                <span>Signed in</span>
               {/if}
-              {#if row.target.kind === "profile"}<span class="mono">{slug}</span>{/if}
+              {#if noteOf(row)}<span class="note" title="Your note for this profile">{noteOf(row)}</span>{/if}
             </div>
           </div>
           <div class="row actions">
             {#if row.needs_sign_in}
-              <button class="primary" onclick={() => (dialog = { kind: "signin", row })}>Sign in</button>
+              <button class="primary" onclick={() => openSignIn(row)}>Sign in</button>
+            {:else}
+              <button class="primary" disabled={busy[slug]} onclick={() => act(slug, () => api.launch(slug))}
+                >{running ? "Show" : "Open"}</button
+              >
             {/if}
-            <button
-              class:primary={!row.needs_sign_in}
-              disabled={busy[slug]}
-              onclick={() => act(slug, () => api.launch(slug))}>{running ? "Show" : "Open"}</button
-            >
             <details class="menu">
               <summary aria-label="More actions">⋯</summary>
               <div class="menu-items">
-                {#if !row.needs_sign_in}
-                  <button onclick={() => (dialog = { kind: "signin", row })}>Sign in again</button>
+                {#if row.needs_sign_in}
+                  <button disabled={busy[slug]} onclick={() => act(slug, () => api.launch(slug))}
+                    >{running ? "Show" : "Open"} without signing in</button
+                  >
+                {:else}
+                  <button onclick={() => openSignIn(row)}>Sign in again</button>
                 {/if}
                 {#if row.target.kind === "profile"}
-                  <button onclick={() => openEdit(row)}>Rename / color</button>
+                  <button onclick={() => openEdit(row)}>Edit…</button>
                 {/if}
                 <button onclick={() => act("open-" + slug, () => api.openFolder(slug))}>Show data folder</button>
                 {#if row.target.kind === "profile"}
@@ -341,11 +353,11 @@
     </form>
     {#snippet actions()}
       <button onclick={() => (dialog = null)}>Cancel</button>
-      <button class="primary" type="submit" form="create">Create</button>
+      <button class="primary" type="submit" form="create">Create and sign in</button>
     {/snippet}
   </Modal>
 {:else if dialog?.kind === "edit"}
-  <Modal title="Rename / color" onclose={() => (dialog = null)}>
+  <Modal title="Edit profile" onclose={() => (dialog = null)}>
     <form id="edit" onsubmit={submitEdit}>
       <label
         >Name
@@ -355,6 +367,10 @@
         </span>
       </label>
       <div class="field">Color <ColorPicker bind:value={fColor} /></div>
+      <label
+        >Account note <span class="muted">(optional, to tell accounts apart)</span>
+        <input bind:value={fNote} maxlength="80" placeholder="e.g. me@company.com" />
+      </label>
       <p class="muted">Renaming keeps the sign-in and data, only the display name changes.</p>
       {#if fError}<p class="warn">{fError}</p>{/if}
     </form>
@@ -387,8 +403,9 @@
   </Modal>
 {:else if dialog?.kind === "signin"}
   <SignIn
-    ident={slugOf(dialog.row.target)}
-    name={nameOf(dialog.row.target)}
+    ident={dialog.ident}
+    name={dialog.name}
+    note={dialog.note}
     onclose={() => {
       dialog = null;
       refresh();
@@ -501,6 +518,9 @@
     border-radius: 999px;
     padding: 0 7px;
     background: var(--chip);
+  }
+  .note {
+    color: var(--text);
   }
   .pill.on {
     background: var(--ok-bg);
