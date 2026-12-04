@@ -44,7 +44,7 @@ pub fn run<P: Platform>(m: &Manager<P>) -> Result<Vec<Check>> {
             Level::Fail,
             "Claude Desktop path is wrong",
             format!(
-                "{} does not exist; fix it with `cpm config set claude-path <path>`",
+                "{} does not exist. Fix it with `cpm config set claude-path <path>`",
                 i.executable().display()
             ),
         )),
@@ -72,7 +72,7 @@ pub fn run<P: Platform>(m: &Manager<P>) -> Result<Vec<Check>> {
                 Level::Warn,
                 format!("Profile '{}' has no data folder", v.target.display_name()),
                 format!(
-                    "{} is missing; it will be created empty on next launch (signed out)",
+                    "{} is missing. It will be created empty on next launch (signed out)",
                     v.data_dir.display()
                 ),
             ));

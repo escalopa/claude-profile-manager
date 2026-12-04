@@ -12,7 +12,7 @@ use crate::account;
 use crate::error::{Error, IoContext, Result};
 use crate::launch;
 use crate::model::{
-    validate_color, Config, LaunchRecord, Profile, Registry, State, Target, DEFAULT_SLUG,
+    color_hex, validate_color, Config, LaunchRecord, Profile, Registry, State, Target, DEFAULT_SLUG,
 };
 use crate::paths;
 use crate::platform::{ClaudeInstall, Platform};
@@ -155,10 +155,37 @@ impl<P: Platform> Manager<P> {
         let mut cfg: Config = self.store.read(CONFIG)?;
         match key {
             "claude-path" => cfg.claude_path = value.map(PathBuf::from),
+            "window-frames" => cfg.window_frames = value.map(parse_on_off).transpose()?,
             other => return Err(Error::UnknownConfigKey(other.to_string())),
         }
         self.store.write(CONFIG, &cfg)?;
         Ok(cfg)
+    }
+
+    /// Running profile windows to outline, one entry per process: profiles
+    /// with a colour, while the `window-frames` setting is on. The default
+    /// profile has no colour and is never framed.
+    pub fn frame_targets(&self) -> Result<Vec<FrameTarget>> {
+        if !self.config()?.window_frames() {
+            return Ok(Vec::new());
+        }
+        let reg = self.registry()?;
+        Ok(self
+            .instances_with(&reg)
+            .into_iter()
+            .filter_map(|i| {
+                let Owner::Profile(slug) = &i.owner else {
+                    return None;
+                };
+                let p = reg.profiles.iter().find(|p| &p.slug == slug)?;
+                let color = color_hex(p.color.as_deref()?)?;
+                Some(FrameTarget {
+                    pid: i.pid,
+                    color: color.to_string(),
+                    label: p.name.clone(),
+                })
+            })
+            .collect())
     }
 
     /// `CPM_CLAUDE_PATH` > `claude-path` setting > auto-detection.
@@ -655,4 +682,25 @@ fn find_suspects(instances: &[Instance], state: &State) -> Vec<RelaunchSuspect> 
         }
     }
     out
+}
+
+/// A running profile window the desktop app outlines in the profile colour.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FrameTarget {
+    pub pid: u32,
+    /// RGB hex without `#`.
+    pub color: String,
+    pub label: String,
+}
+
+fn parse_on_off(v: &str) -> Result<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Ok(true),
+        "off" | "false" | "no" | "0" => Ok(false),
+        _ => Err(Error::InvalidConfigValue {
+            key: "window-frames".into(),
+            value: v.into(),
+            expected: "on or off",
+        }),
+    }
 }

@@ -4,11 +4,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+#[cfg(target_os = "macos")]
+mod frames;
 
 use std::path::Path;
 use std::sync::Arc;
 
-use backend::{Backend, ProfileRow, SignInResult, StatusView, R};
+use backend::{Backend, ProfileRow, Settings, SignInResult, StatusView, R};
 use cpm_core::doctor::Check;
 use cpm_core::manager::LaunchOutcome;
 use cpm_core::{Profile, SystemPlatform};
@@ -41,6 +43,19 @@ async fn create_profile(
     copy_mcp_from: Option<String>,
 ) -> R<Profile> {
     blocking(&b, move |b| b.create(name, slug, color, copy_mcp_from)).await
+}
+
+#[tauri::command]
+async fn get_settings(b: State<'_, B>) -> R<Settings> {
+    blocking(&b, |b| b.settings()).await
+}
+
+#[tauri::command]
+async fn set_window_frames(b: State<'_, B>, on: bool) -> R<Settings> {
+    let s = blocking(&b, move |b| b.set_window_frames(on)).await?;
+    #[cfg(target_os = "macos")]
+    frames::REFRESH.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(s)
 }
 
 #[tauri::command]
@@ -117,7 +132,7 @@ async fn sign_in_cancel(b: State<'_, B>, slug: String) -> R<SignInResult> {
 fn reveal(dir: &Path) -> R<()> {
     if !dir.exists() {
         return Err(format!(
-            "{} does not exist yet; launch the profile once",
+            "{} does not exist yet, launch the profile once",
             dir.display()
         ));
     }
@@ -143,12 +158,22 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let backend: B = Arc::new(Backend::new(manager));
+    #[cfg(target_os = "macos")]
+    let for_frames = Arc::clone(&backend);
     let app = tauri::Builder::default()
-        .manage::<B>(Arc::new(Backend::new(manager)))
+        .manage::<B>(backend)
+        .setup(move |_app| {
+            #[cfg(target_os = "macos")]
+            frames::start(_app.handle().clone(), for_frames);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             list_profiles,
             create_profile,
             suggest_slug,
+            get_settings,
+            set_window_frames,
             rename_profile,
             set_color,
             delete_profile,

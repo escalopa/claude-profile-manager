@@ -14,6 +14,22 @@ pub const COLORS: &[&str] = &[
     "orange", "red", "yellow", "green", "teal", "blue", "purple", "pink", "gray",
 ];
 
+/// RGB hex for each of [`COLORS`]; the UI's CSS uses the same values.
+pub fn color_hex(color: &str) -> Option<&'static str> {
+    Some(match color {
+        "orange" => "e07b39",
+        "red" => "d64545",
+        "yellow" => "d9b023",
+        "green" => "4caf68",
+        "teal" => "2aa198",
+        "blue" => "4a7bd0",
+        "purple" => "8e5cc9",
+        "pink" => "d65c9b",
+        "gray" => "8b8f96",
+        _ => return None,
+    })
+}
+
 /// A named, isolated Claude Desktop profile. `slug` is fixed at creation and
 /// determines all paths; `name` is display-only so renames never move data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +66,16 @@ pub struct Config {
     /// Overrides Claude Desktop auto-detection. A `.app` bundle on macOS, or an executable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_path: Option<PathBuf>,
+    /// Draw a frame in the profile's colour around its Claude windows (desktop
+    /// app). Unset means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_frames: Option<bool>,
+}
+
+impl Config {
+    pub fn window_frames(&self) -> bool {
+        self.window_frames.unwrap_or(true)
+    }
 }
 
 /// `state.json`: what the tool launched, used to spot instances that an

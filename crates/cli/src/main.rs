@@ -106,7 +106,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Read or change settings (key: claude-path)
+    /// Read or change settings (keys: claude-path, window-frames)
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -309,7 +309,7 @@ fn confirm(question: &str, assume_yes: bool) -> Result<bool, Box<dyn std::error:
         return Ok(true);
     }
     if !io::stdin().is_terminal() {
-        return Err("confirmation needed; re-run with --yes".into());
+        return Err("confirmation needed, re-run with --yes".into());
     }
     print!("{question} [y/N] ");
     io::stdout().flush()?;
@@ -361,13 +361,13 @@ fn launch(m: &M, idents: &[String]) -> Res {
         match outcome {
             LaunchOutcome::Started => println!("Started '{}'.", t.display_name()),
             LaunchOutcome::Focused => println!(
-                "'{}' is already running; brought it to the front.",
+                "'{}' is already running, brought it to the front.",
                 t.display_name()
             ),
         }
         if outcome == LaunchOutcome::Started && m.needs_sign_in(t) && others_running {
             eprintln!(
-                "note: '{}' is not signed in yet and other Claude windows are open. The sign-in link may land in one of them; use `cpm login {}` instead.",
+                "note: '{}' is not signed in yet and other Claude windows are open. The sign-in link may land in one of them. Use `cpm login {}` instead.",
                 t.display_name(),
                 t.slug()
             );
@@ -396,7 +396,7 @@ fn login(m: &M, ident: &str, yes: bool, timeout: u64) -> Res {
         .begin_sign_in(target.slug(), Duration::from_secs(30))
         .map_err(|e| match e {
             cpm_core::Error::Running(who, pid) => format!(
-                "Claude window '{who}' (pid {pid}) did not quit; quit it manually and run `cpm login {}` again",
+                "Claude window '{who}' (pid {pid}) did not quit. Quit it manually and run `cpm login {}` again",
                 target.slug()
             )
             .into(),
@@ -527,20 +527,32 @@ fn config(m: &M, action: ConfigAction) -> Res {
     match action {
         ConfigAction::Get { key } => {
             let cfg = m.config()?;
+            let all = key.is_none();
             match key.as_deref() {
-                None | Some("claude-path") => {
-                    let detected = m.install().map(|i| i.path.display().to_string());
-                    println!(
-                        "claude-path = {}",
-                        cfg.claude_path
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| format!(
-                                "(auto: {})",
-                                detected.unwrap_or_else(|| "not found".into())
-                            ))
-                    );
-                }
+                None | Some("claude-path") | Some("window-frames") => {}
                 Some(k) => return Err(cpm_core::Error::UnknownConfigKey(k.into()).into()),
+            }
+            if all || key.as_deref() == Some("claude-path") {
+                let detected = m.install().map(|i| i.path.display().to_string());
+                println!(
+                    "claude-path = {}",
+                    cfg.claude_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| format!(
+                            "(auto: {})",
+                            detected.unwrap_or_else(|| "not found".into())
+                        ))
+                );
+            }
+            if all || key.as_deref() == Some("window-frames") {
+                let on = cfg.window_frames();
+                let src = if cfg.window_frames.is_some() {
+                    ""
+                } else {
+                    " (default)"
+                };
+                println!("window-frames = {}{src}", if on { "on" } else { "off" });
             }
         }
         ConfigAction::Set { key, value } => {
@@ -549,7 +561,7 @@ fn config(m: &M, action: ConfigAction) -> Res {
         }
         ConfigAction::Unset { key } => {
             m.set_config(&key, None)?;
-            println!("{key} unset (auto-detect).");
+            println!("{key} unset (back to the default).");
         }
     }
     Ok(ExitCode::SUCCESS)

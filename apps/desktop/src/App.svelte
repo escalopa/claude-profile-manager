@@ -10,6 +10,7 @@
     slugOf,
     type Check,
     type ProfileRow,
+    type Settings,
     type StatusView,
   } from "./lib/api";
 
@@ -57,12 +58,23 @@
     if (!slugEdited) onNameInput();
   }
 
+  let settings = $state<Settings | null>(null);
+  let showFramesInfo = $state(false);
   let timer: ReturnType<typeof setInterval> | undefined;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
+  async function toggleFrames(e: Event) {
+    const on = (e.currentTarget as HTMLInputElement).checked;
+    try {
+      settings = await api.setWindowFrames(on);
+    } catch (err) {
+      show(errText(err), "error");
+    }
+  }
+
   async function refresh() {
     try {
-      [profiles, status] = await Promise.all([api.list(), api.status()]);
+      [profiles, status, settings] = await Promise.all([api.list(), api.status(), api.settings()]);
       loaded = true;
     } catch (e) {
       show(errText(e), "error");
@@ -264,6 +276,36 @@
     {#if profiles.length === 1}
       <p class="muted empty">No profiles yet. Create one for each extra Claude account.</p>
     {/if}
+    {#if settings}
+      <div class="setting">
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={settings.window_frames && settings.window_frames_supported}
+            disabled={!settings.window_frames_supported}
+            onchange={toggleFrames}
+          />
+          Show each profile's colour around its Claude windows
+        </label>
+        <button
+          class="info-btn"
+          type="button"
+          aria-label="About this setting"
+          aria-expanded={showFramesInfo}
+          onclick={() => (showFramesInfo = !showFramesInfo)}>i</button
+        >
+      </div>
+      {#if showFramesInfo}
+        <p class="muted hint">
+          {#if settings.window_frames_supported}
+            Draws a thin border and a name tag in the profile's colour around its Claude windows. Profiles without a
+            colour are not framed, and frames only show while this app is running. Claude itself is not changed.
+          {:else}
+            Available on macOS only for now.
+          {/if}
+        </p>
+      {/if}
+    {/if}
   {/if}
 
   {#if toast}
@@ -313,7 +355,7 @@
         </span>
       </label>
       <div class="field">Color <ColorPicker bind:value={fColor} /></div>
-      <p class="muted">Renaming keeps the sign-in and data; only the display name changes.</p>
+      <p class="muted">Renaming keeps the sign-in and data, only the display name changes.</p>
       {#if fError}<p class="warn">{fError}</p>{/if}
     </form>
     {#snippet actions()}
@@ -551,6 +593,32 @@
     align-items: center;
     gap: 8px;
     margin: 10px 0;
+  }
+  .setting {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 18px;
+  }
+  .setting label.check {
+    margin: 0;
+  }
+  .info-btn {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 50%;
+    font: italic 600 12px/1 Georgia, serif;
+    color: var(--muted);
+  }
+  .info-btn[aria-expanded="true"] {
+    color: var(--text);
+    border-color: var(--text);
+  }
+  .hint {
+    margin: 6px 0 0 26px;
+    font-size: 12px;
+    max-width: 560px;
   }
   .path {
     font-size: 12px;

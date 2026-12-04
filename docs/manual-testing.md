@@ -39,6 +39,8 @@ Use two different Claude accounts, called **A** and **B** below.
 | D8 | **Diagnostics** | Same checks as `cpm doctor` |
 | D9 | Quit the app during the "Waiting for sign-in" step | The windows it closed are reopened |
 | D10 | Create a profile with `cpm create` while the app is open | Shows up in the app without a restart |
+| D11 | (macOS) Give a running profile a colour, bring its window forward | A border and name tag in that colour follow the window when moved, resized, minimised, or covered by another app |
+| D12 | Untick **Show each profile's colour…**, or `cpm config set window-frames off` | Frames disappear within ~2 s, ticking it again brings them back |
 
 ## macOS
 
