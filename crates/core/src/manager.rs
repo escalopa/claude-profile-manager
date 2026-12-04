@@ -507,6 +507,21 @@ impl<P: Platform> Manager<P> {
         })
     }
 
+    /// The environment that points a terminal (and the `claude` CLI) at a profile's
+    /// Claude Code account.
+    pub fn terminal_env(&self, ident: &str) -> Result<crate::terminal::TerminalEnv> {
+        let target = self.resolve(ident)?;
+        let code_dir = self.code_dir(&target);
+        if let Some(dir) = &code_dir {
+            // Profiles made before their first launch may not have it yet.
+            fs::create_dir_all(dir).at(dir)?;
+        }
+        Ok(crate::terminal::TerminalEnv::new(
+            target.slug(),
+            code_dir.as_deref().map(|d| d.as_os_str()),
+        ))
+    }
+
     /// Starts a profile, or brings it to the front if it is already running.
     pub fn launch(&self, ident: &str) -> Result<LaunchOutcome> {
         let target = self.resolve(ident)?;

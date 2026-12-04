@@ -61,6 +61,20 @@ You only need this once per profile; sessions persist afterwards.
 Claude restarts itself after an update, and that restart forgets which profile it was. `cpm status` shows
 when this happened, and `cpm fix` puts the window back on its profile.
 
+### Use a profile's account in the terminal
+
+The `claude` command in a terminal uses `~/.claude` unless told otherwise. Point it at a profile's account:
+
+```bash
+cpm shell work                 # opens a shell where `claude` uses Work. Type `exit` to leave
+cpm run work -- claude         # runs one command with Work's account
+eval "$(cpm env work)"         # switches the current shell (fish: cpm env work | source)
+```
+
+These set `CLAUDE_CONFIG_DIR` to the same folder the Work profile's Code tab uses, plus `CPM_PROFILE=work` for your
+prompt. `cpm env default` switches back to `~/.claude`. In the desktop app, **⋯ → Copy terminal setup** copies the
+same lines for pasting.
+
 ## Desktop app
 
 The desktop app does the same things with buttons: a list of profiles with live running state, **New profile**,

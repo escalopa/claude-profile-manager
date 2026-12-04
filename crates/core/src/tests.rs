@@ -531,3 +531,20 @@ fn note_is_trimmed_cleared_and_limited() {
         Err(Error::DefaultImmutable(_))
     ));
 }
+
+#[test]
+fn terminal_env_points_at_the_profiles_code_dir() {
+    let m = mgr();
+    create(&m, "Work");
+    let env = m.terminal_env("Work").unwrap();
+    let code = m.code_dir(&m.resolve("work").unwrap()).unwrap();
+    assert_eq!(env.slug, "work");
+    assert!(env.set.contains(&(
+        "CLAUDE_CONFIG_DIR".to_string(),
+        code.clone().into_os_string()
+    )));
+    assert!(code.is_dir());
+    let d = m.terminal_env("default").unwrap();
+    assert_eq!(d.unset, vec!["CLAUDE_CONFIG_DIR"]);
+    assert!(m.terminal_env("nope").is_err());
+}

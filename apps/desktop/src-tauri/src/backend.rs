@@ -170,6 +170,12 @@ impl<P: Platform> Backend<P> {
         self.m.set_note(ident, note).map_err(e)
     }
 
+    /// Shell code that points a terminal at this profile's account, in the user's shell syntax.
+    pub fn terminal_setup(&self, ident: &str) -> R<String> {
+        let shell = cpm_core::terminal::Shell::detect(std::env::var_os("SHELL").as_deref());
+        Ok(self.m.terminal_env(ident).map_err(e)?.render(shell))
+    }
+
     pub fn delete(&self, ident: &str, purge: bool) -> R<Profile> {
         self.m.delete(ident, purge).map_err(e)
     }
@@ -367,6 +373,10 @@ mod tests {
             cpm_core::Target::Default => None,
         };
         assert_eq!(note.as_deref(), Some("me@acme.com"));
+        assert!(b
+            .terminal_setup("work")
+            .unwrap()
+            .contains("CLAUDE_CONFIG_DIR"));
         assert!(b.list().unwrap()[1].view.target.display_name() == "Acme");
         assert!(b
             .create("acme".into(), None, None, None)

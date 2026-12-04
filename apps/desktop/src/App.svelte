@@ -126,6 +126,16 @@
     fConfirm = fError = "";
     dialog = { kind: "delete", row };
   }
+  // Copies the lines that make `claude` in a terminal use this profile's account.
+  async function copyTerminalSetup(slug: string, name: string) {
+    try {
+      await navigator.clipboard.writeText(await api.terminalSetup(slug));
+      show(`Copied. Paste it into a terminal so the claude command there uses ${name}.`);
+    } catch (e) {
+      show(errText(e), "error");
+    }
+  }
+
   function openSignIn(row: ProfileRow) {
     // The default profile can't carry a note, so it gets none (null).
     const note = row.target.kind === "profile" ? (row.target.note ?? "") : null;
@@ -275,6 +285,7 @@
                 {#if row.target.kind === "profile"}
                   <button onclick={() => openEdit(row)}>Edit…</button>
                 {/if}
+                <button onclick={() => copyTerminalSetup(slug, nameOf(row.target))}>Copy terminal setup</button>
                 <button onclick={() => act("open-" + slug, () => api.openFolder(slug))}>Show data folder</button>
                 {#if row.target.kind === "profile"}
                   <button class="danger" onclick={() => openDelete(row)}>Delete…</button>

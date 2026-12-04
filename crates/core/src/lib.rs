@@ -17,6 +17,7 @@ pub mod process;
 pub mod signin;
 pub mod slug;
 pub mod store;
+pub mod terminal;
 
 pub use error::{Error, Result};
 pub use manager::{CreateOptions, FrameTarget, LaunchOutcome, Manager, ProfileView, Status};

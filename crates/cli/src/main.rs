@@ -11,7 +11,7 @@ use clap::{Parser, Subcommand};
 use cpm_core::doctor::{self, Level};
 use cpm_core::manager::{Confidence, CreateOptions, LaunchOutcome};
 use cpm_core::process::Owner;
-use cpm_core::{Manager, ProfileView, SystemPlatform, Target};
+use cpm_core::{terminal, Manager, ProfileView, SystemPlatform, Target};
 
 #[derive(Parser)]
 #[command(
@@ -63,6 +63,27 @@ enum Command {
     Rename { profile: String, new_name: String },
     /// Set a profile's color, or `none` to clear it
     Color { profile: String, color: String },
+    /// Print shell code that points `claude` (the CLI) at a profile's account.
+    /// Use it as: eval "$(cpm env work)"
+    Env {
+        profile: String,
+        /// bash, zsh, fish, powershell or cmd (default: detected from $SHELL)
+        #[arg(long)]
+        shell: Option<String>,
+    },
+    /// Open a shell where `claude` (the CLI) uses a profile's account. Type `exit` to leave
+    Shell { profile: String },
+    /// Run one command with a profile's account, e.g. `cpm run work -- claude`
+    Run {
+        profile: String,
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            required = true,
+            value_name = "COMMAND"
+        )]
+        command: Vec<std::ffi::OsString>,
+    },
     /// Label a profile, e.g. with its account's email. Omit the text to clear it
     Note {
         profile: String,
@@ -175,6 +196,30 @@ fn run(m: &M, cmd: Command) -> Res {
             let p = m.rename(&profile, &new_name)?;
             println!("Renamed to '{}' (id {} unchanged).", p.name, p.slug);
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Env { profile, shell } => {
+            let shell = match shell {
+                Some(s) => s.parse()?,
+                None => terminal::Shell::detect(std::env::var_os("SHELL").as_deref()),
+            };
+            print!("{}", m.terminal_env(&profile)?.render(shell));
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Shell { profile } => {
+            let env = m.terminal_env(&profile)?;
+            let shell = terminal::interactive_shell(std::env::var_os("SHELL"));
+            eprintln!(
+                "Opening a shell where `claude` uses the '{}' profile. Type `exit` to leave.",
+                env.slug
+            );
+            let code = terminal::run(&env, &shell, &[])?;
+            eprintln!("Left the '{}' profile shell.", env.slug);
+            Ok(exit_code(code))
+        }
+        Command::Run { profile, command } => {
+            let env = m.terminal_env(&profile)?;
+            let (program, args) = command.split_first().expect("clap requires a command");
+            Ok(exit_code(terminal::run(&env, program, args)?))
         }
         Command::Note { profile, text } => {
             let p = m.set_note(&profile, text.as_deref())?;
@@ -585,4 +630,9 @@ fn config(m: &M, action: ConfigAction) -> Res {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Passes a child's exit code on, clamped to what a process can return.
+fn exit_code(code: i32) -> ExitCode {
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

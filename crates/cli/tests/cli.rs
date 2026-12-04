@@ -438,3 +438,57 @@ fn unknown_profile_is_a_clean_error() {
         .failure()
         .stderr(contains("error: profile 'ghost' not found"));
 }
+
+#[test]
+fn env_and_run_point_at_the_profile() {
+    let env = Env::new();
+    env.cpm().args(["create", "Work"]).assert().success();
+    let code_dir = env.json(&["info", "work", "--json"])["code_dir"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    env.cpm()
+        .args(["env", "work", "--shell", "bash"])
+        .assert()
+        .success()
+        .stdout(contains(format!("export CLAUDE_CONFIG_DIR='{code_dir}'")))
+        .stdout(contains("export CPM_PROFILE='work'"));
+    env.cpm()
+        .args(["env", "default", "--shell", "fish"])
+        .assert()
+        .success()
+        .stdout(contains("set -e CLAUDE_CONFIG_DIR"));
+    env.cpm()
+        .args(["env", "work", "--shell", "tcsh"])
+        .assert()
+        .failure()
+        .stderr(contains("powershell"));
+
+    #[cfg(unix)]
+    env.cpm()
+        .args([
+            "run",
+            "work",
+            "--",
+            "sh",
+            "-c",
+            r#"echo "dir=$CLAUDE_CONFIG_DIR"; exit 4"#,
+        ])
+        .assert()
+        .code(4)
+        .stdout(contains(format!("dir={code_dir}")));
+    #[cfg(windows)]
+    env.cpm()
+        .args([
+            "run",
+            "work",
+            "--",
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "Write-Output ('dir=' + $env:CLAUDE_CONFIG_DIR); exit 4",
+        ])
+        .assert()
+        .code(4)
+        .stdout(contains(format!("dir={code_dir}")));
+}

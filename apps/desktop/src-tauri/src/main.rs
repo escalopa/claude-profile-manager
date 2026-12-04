@@ -79,6 +79,11 @@ async fn set_note(b: State<'_, B>, ident: String, note: Option<String>) -> R<Pro
 }
 
 #[tauri::command]
+async fn terminal_setup(b: State<'_, B>, ident: String) -> R<String> {
+    blocking(&b, move |b| b.terminal_setup(&ident)).await
+}
+
+#[tauri::command]
 async fn delete_profile(b: State<'_, B>, ident: String, purge: bool) -> R<Profile> {
     blocking(&b, move |b| b.delete(&ident, purge)).await
 }
@@ -182,6 +187,7 @@ fn main() {
             rename_profile,
             set_color,
             set_note,
+            terminal_setup,
             delete_profile,
             launch_profile,
             get_status,

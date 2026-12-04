@@ -24,6 +24,8 @@ Use two different Claude accounts, called **A** and **B** below.
 | 12 | Quit it; `cpm delete renamed` | Asks; folder moves to the OS trash / Recycle Bin |
 | 13 | When a Claude update arrives with profiles open: `cpm status` | Shows `was relaunched by an update` for the affected profile; `cpm fix` restores it |
 | 14 | In Test B, connect an MCP connector that uses OAuth | Callback reaches Test B. If it reaches another window, note it (known risk, see design §4) |
+| 15 | Signed-in Test A: `cpm run test-a -- claude` | The CLI is signed in as Test A's account without logging in again, and `~/.claude` is untouched |
+| 16 | `cpm shell test-a`, then `echo $CPM_PROFILE`, `exit` | Prints `test-a`, and the original shell is unchanged after exit |
 
 ## Desktop app (each platform)
 
@@ -41,6 +43,7 @@ Use two different Claude accounts, called **A** and **B** below.
 | D10 | Create a profile with `cpm create` while the app is open | Shows up in the app without a restart |
 | D11 | (macOS) Give a running profile a colour, bring its window forward | A border and name tag in that colour follow the window when moved, resized, minimised, or covered by another app |
 | D12 | Untick **Show each profile's colour…**, or `cpm config set window-frames off` | Frames disappear within ~2 s, ticking it again brings them back |
+| D13 | ⋯ → **Copy terminal setup**, paste into a terminal, run `claude` | Toast confirms the copy, `claude` uses that profile's account |
 
 ## macOS
 
