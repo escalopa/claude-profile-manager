@@ -42,9 +42,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-            --title "Claude Profile Manager $GITHUB_REF_NAME" --notes-file .github/release-notes.md
-          echo "id=$(gh api repos/$GITHUB_REPOSITORY/releases --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id")" >> "$GITHUB_OUTPUT"
+          # The API answers with the id tauri-action uploads to. Looking the draft up afterwards
+          # can come back empty, and then the desktop uploads were skipped (v0.1.0).
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+            -f tag_name="$GITHUB_REF_NAME" -f name="Claude Profile Manager $GITHUB_REF_NAME" \
+            -F draft=true -F body=@.github/release-notes.md --jq .id)
+          echo "release id: $id"
+          [ -n "$id" ] && echo "id=$id" >> "$GITHUB_OUTPUT"
 
   desktop:
     needs: create
@@ -93,6 +97,17 @@ jobs:
           projectPath: apps/desktop
           args: ${{ matrix.args }}
           releaseId: ${{ needs.create.outputs.release_id }}
+      - name: The desktop builds are on the release
+        if: env.PUBLISH == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create.outputs.release_id }}
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            --jq '[.[].name | select(test("\\.(dmg|exe|msi|AppImage|deb|rpm)$"))] | length')
+          echo "$n desktop installers attached so far"
+          [ "$n" -gt 0 ]
       - name: Keep the builds (manual runs)
         if: env.PUBLISH != 'true'
         uses: actions/upload-artifact@v4
