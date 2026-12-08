@@ -2,6 +2,7 @@
 name = "cpm-cli"
 description = "cpm: command-line interface for Claude Profile Manager"
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 repository.workspace = true
 rust-version.workspace = true

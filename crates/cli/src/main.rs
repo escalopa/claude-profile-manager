@@ -132,7 +132,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Read or change settings (keys: claude-path, window-frames, tray, shortcuts)
+    /// Read or change settings (keys: claude-path, window-frames, tray, shortcuts, dock-icons)
     Config {
         #[command(subcommand)]
         action: ConfigAction,
