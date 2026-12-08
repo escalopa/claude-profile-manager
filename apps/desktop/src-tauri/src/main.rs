@@ -16,7 +16,7 @@ use std::sync::Arc;
 use backend::{Backend, ProfileRow, Settings, SignInResult, StatusView, R};
 use cpm_core::doctor::Check;
 use cpm_core::manager::LaunchOutcome;
-use cpm_core::{Profile, SystemPlatform};
+use cpm_core::{ExistingFolder, Profile, SystemPlatform};
 use tauri::{AppHandle, Manager as _, RunEvent, State, WindowEvent};
 
 type B = Arc<Backend<SystemPlatform>>;
@@ -44,8 +44,21 @@ async fn create_profile(
     slug: Option<String>,
     color: Option<String>,
     copy_mcp_from: Option<String>,
+    adopt: bool,
 ) -> R<Profile> {
-    blocking(&b, move |b| b.create(name, slug, color, copy_mcp_from)).await
+    blocking(&b, move |b| {
+        b.create(name, slug, color, copy_mcp_from, adopt)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn existing_folder(
+    b: State<'_, B>,
+    name: String,
+    slug: Option<String>,
+) -> R<Option<ExistingFolder>> {
+    blocking(&b, move |b| b.existing_folder(&name, slug.as_deref())).await
 }
 
 #[tauri::command]
@@ -221,6 +234,7 @@ fn main() {
             list_profiles,
             create_profile,
             suggest_slug,
+            existing_folder,
             get_settings,
             set_setting,
             rename_profile,

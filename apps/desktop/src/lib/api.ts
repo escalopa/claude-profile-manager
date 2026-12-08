@@ -25,6 +25,13 @@ export interface Instance {
   reopened_after_update: boolean;
 }
 
+/** A data folder for this name or id that no profile uses yet, e.g. made by another tool. */
+export interface ExistingFolder {
+  slug: string;
+  path: string;
+  signed_in: boolean;
+}
+
 export interface ProfileRow {
   target: ProfileTarget;
   data_dir: string;
@@ -88,8 +95,10 @@ export const nameOf = (t: ProfileTarget) => (t.kind === "default" ? "Default" : 
 export const api = {
   list: () => invoke<ProfileRow[]>("list_profiles"),
   status: () => invoke<StatusView>("get_status"),
-  create: (name: string, slug: string, color: string, copyMcpFrom: string) =>
-    invoke<Profile>("create_profile", { name, slug, color, copyMcpFrom }),
+  create: (name: string, slug: string, color: string, copyMcpFrom: string, adopt: boolean) =>
+    invoke<Profile>("create_profile", { name, slug, color, copyMcpFrom, adopt }),
+  existingFolder: (name: string, slug: string) =>
+    invoke<ExistingFolder | null>("existing_folder", { name, slug: slug || null }),
   settings: () => invoke<Settings>("get_settings"),
   setSetting: (key: SettingKey, on: boolean) => invoke<Settings>("set_setting", { key, on }),
   suggestSlug: (name: string) => invoke<string>("suggest_slug", { name }),

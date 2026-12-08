@@ -19,6 +19,10 @@ too. Nothing is copied, patched or re-signed, so Claude's own updates keep worki
 
 Your existing Claude install is the built-in `default` profile and is never modified.
 
+**Coming from another profile tool?** If a `Claude-<id>` folder already exists, for example `Claude-Dev`, **New
+profile** offers **Use the existing folder**, which keeps its chats, settings and sign-in. In the terminal it's
+`cpm create "Dev" --id dev --adopt`.
+
 ## Install
 
 From source (needs [Rust](https://rustup.rs) 1.89+):

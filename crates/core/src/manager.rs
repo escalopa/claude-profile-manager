@@ -62,6 +62,33 @@ pub struct CreateOptions {
     pub adopt: bool,
 }
 
+/// See [`Manager::existing_folder`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExistingFolder {
+    /// The id that uses this folder.
+    pub slug: String,
+    /// The folder, spelled as on disk (another tool may have written `Claude-Dev`).
+    pub path: PathBuf,
+    /// Whether Claude is signed in there.
+    pub signed_in: bool,
+}
+
+/// `path` with its last part spelled as on disk. Case-insensitive file systems find
+/// `Claude-dev` when the folder is `Claude-Dev`.
+fn on_disk_name(path: &Path) -> PathBuf {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_path_buf();
+    };
+    let name = name.to_string_lossy();
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name())
+        .find(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
+        .map_or_else(|| path.to_path_buf(), |n| parent.join(n))
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ProfileView {
     pub target: Target,
@@ -376,6 +403,38 @@ impl<P: Platform> Manager<P> {
         drop(_lock);
         let _ = self.refresh_dock();
         Ok(profile)
+    }
+
+    /// A data folder that already exists for this name or id but belongs to no profile,
+    /// for example one another profile tool made. `slug` is the id the user typed,
+    /// otherwise the name's id is used before `create` would make it unique. Creating
+    /// with that id and `adopt` uses the folder, with its chats and sign-in.
+    pub fn existing_folder(
+        &self,
+        name: &str,
+        slug: Option<&str>,
+    ) -> Result<Option<ExistingFolder>> {
+        let slug = match slug.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => s.to_string(),
+            None => match slug::slugify(name.trim()) {
+                Some(s) => s,
+                None => return Ok(None),
+            },
+        };
+        if slug::validate(&slug).is_err()
+            || self.registry()?.profiles.iter().any(|p| p.slug == slug)
+        {
+            return Ok(None);
+        }
+        let dir = self.app_data.join(format!("Claude-{slug}"));
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        Ok(Some(ExistingFolder {
+            signed_in: account::account_id(&dir).is_some(),
+            path: on_disk_name(&dir),
+            slug,
+        }))
     }
 
     /// The id `create` would pick for this name right now, for showing it
