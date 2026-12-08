@@ -2,6 +2,7 @@
 name = "cpm-core"
 description = "Core library for Claude Profile Manager: isolated Claude Desktop profiles"
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 repository.workspace = true
 rust-version.workspace = true
