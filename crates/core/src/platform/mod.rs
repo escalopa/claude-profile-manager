@@ -181,9 +181,27 @@ pub trait Platform: Send + Sync {
         Err(crate::error::Error::Unsupported("custom file icons"))
     }
 
-    /// Where per-user app launchers go (`~/.local/share/applications` on Linux).
+    /// Where per-user app launchers go: `~/Applications` on macOS, the Start menu's
+    /// `Programs` folder on Windows, `~/.local/share/applications` on Linux.
     fn launcher_dir(&self) -> Option<PathBuf> {
         None
+    }
+
+    /// This program, which launchers run as `<program> launch <slug>`. `None` when it can't
+    /// be found or sits somewhere temporary.
+    fn self_exe(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Writes a Windows shortcut (`.lnk`) that runs `target` with `args`.
+    fn create_shortcut(
+        &self,
+        _shortcut: &Path,
+        _target: &Path,
+        _args: &str,
+        _icon: &Path,
+    ) -> Result<()> {
+        Err(crate::error::Error::Unsupported("Start menu shortcuts"))
     }
 
     /// Gives the windows of a process their own taskbar group and icon (Windows).

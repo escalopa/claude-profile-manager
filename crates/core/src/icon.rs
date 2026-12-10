@@ -287,6 +287,34 @@ pub fn profile_icon(source: Option<&Path>, hex: &str) -> Rgba {
     }
 }
 
+/// A launcher's icon: Claude's icon in the profile colour, or as it is for a profile without
+/// one. A plain badge if Claude's icon can't be read.
+pub fn launcher_icon(source: Option<&Path>, hex: Option<&str>) -> Rgba {
+    if let Some(hex) = hex {
+        return profile_icon(source, hex);
+    }
+    match source.and_then(load) {
+        Some(img) if img.w > SIZE || img.h > SIZE || img.w != img.h => resize(&img, SIZE),
+        Some(img) => img,
+        None => badge(SIZE, (0x8b, 0x8f, 0x96)),
+    }
+}
+
+/// A macOS `.icns` holding PNGs at 128, 256 and 512 pixels (types ic07, ic08, ic09).
+pub fn encode_icns(img: &Rgba) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (kind, size) in [(b"ic07", 128), (b"ic08", 256), (b"ic09", 512)] {
+        let png = encode_png(&resize(img, size));
+        body.extend_from_slice(kind);
+        body.extend_from_slice(&(png.len() as u32 + 8).to_be_bytes());
+        body.extend_from_slice(&png);
+    }
+    let mut out = b"icns".to_vec();
+    out.extend_from_slice(&(body.len() as u32 + 8).to_be_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
 pub fn parse_hex(hex: &str) -> Option<(u8, u8, u8)> {
     let v = u32::from_str_radix(hex, 16).ok()?;
     (hex.len() == 6).then_some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
@@ -412,5 +440,18 @@ mod tests {
         assert_eq!(&at(&b, 10, 32)[..3], [0x4c, 0xaf, 0x68]);
         assert_eq!(at(&b, 32, 32)[3], 255);
         assert_eq!(profile_icon(None, "4caf68").w, SIZE);
+    }
+
+    #[test]
+    fn icns_holds_three_pngs_of_the_right_sizes() {
+        let icns = encode_icns(&sample());
+        assert_eq!(&icns[..4], b"icns");
+        assert_eq!(
+            u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize,
+            icns.len()
+        );
+        let biggest = decode_png(largest_png_in_icns(&icns).unwrap()).unwrap();
+        assert_eq!((biggest.w, biggest.h), (512, 512));
+        assert_eq!(launcher_icon(None, None).w, SIZE);
     }
 }

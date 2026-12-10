@@ -281,6 +281,27 @@ impl Platform for FakePlatform {
         Some(self.root.path().join("applications"))
     }
 
+    fn self_exe(&self) -> Option<PathBuf> {
+        Some(self.root.path().join("bin").join("cpm"))
+    }
+
+    /// Writes the arguments into the file, so tests can read what a shortcut runs.
+    fn create_shortcut(
+        &self,
+        shortcut: &Path,
+        target: &Path,
+        args: &str,
+        icon: &Path,
+    ) -> Result<()> {
+        assert!(icon.is_file(), "icon {icon:?} should exist");
+        std::fs::write(
+            shortcut,
+            format!("{}\n{args}\n{}", target.display(), icon.display()),
+        )
+        .unwrap();
+        Ok(())
+    }
+
     fn tag_windows(&self, pid: u32, tag: &WindowTag) -> Result<()> {
         self.inner.lock().unwrap().tagged.push((pid, tag.clone()));
         Ok(())

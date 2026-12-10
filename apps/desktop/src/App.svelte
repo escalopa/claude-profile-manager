@@ -536,6 +536,12 @@
       `Show each profile's colour in its ${s.dock_place} icon`,
       s.dock_info,
     )}
+    {@render setting(
+      "launchers",
+      s.launchers,
+      `Add each profile to ${s.launchers_place}`,
+      s.launchers_info,
+    )}
     {#snippet actions()}
       <button onclick={openDoctor}>Run diagnostics…</button>
       <button class="primary" onclick={() => (dialog = null)}>Done</button>

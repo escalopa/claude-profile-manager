@@ -66,7 +66,8 @@ async fn get_settings(b: State<'_, B>) -> R<Settings> {
     blocking(&b, |b| b.settings()).await
 }
 
-/// Turns an on/off setting (`window-frames`, `tray`, `shortcuts`) on or off and applies it now.
+/// Turns an on/off setting (`window-frames`, `tray`, `shortcuts`, `dock-icons`, `launchers`)
+/// on or off and applies it now.
 #[tauri::command]
 async fn set_setting(app: AppHandle, b: State<'_, B>, key: String, on: bool) -> R<Settings> {
     let k = key.clone();
@@ -199,6 +200,19 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Launchers run `<this app> launch <slug>`: open the profile and exit, with no window.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [cmd, ident] = args.as_slice() {
+        if cmd == cpm_core::launchers::LAUNCH_ARG {
+            match manager.launch(ident) {
+                Ok(_) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
     let backend: B = Arc::new(Backend::new(manager));
     let for_setup = Arc::clone(&backend);
     let app = tauri::Builder::default()
@@ -209,6 +223,8 @@ fn main() {
             #[cfg(target_os = "macos")]
             frames::start(handle.clone(), Arc::clone(&for_setup));
             tray::start(handle.clone(), Arc::clone(&for_setup));
+            let b = Arc::clone(&for_setup);
+            std::thread::spawn(move || b.refresh_launchers());
             if for_setup.settings().map(|s| s.shortcuts).unwrap_or(false) {
                 if let Err(e) = shortcuts::sync(&handle, true) {
                     eprintln!("shortcuts: {e}");
