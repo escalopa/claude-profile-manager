@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, IoContext, Result};
 use crate::icon;
-use crate::launch;
 use crate::manager::Manager;
 use crate::model::{color_hex, Profile, Target};
 use crate::platform::{ClaudeInstall, InstallKind, LaunchCommand, Os, Platform, WindowTag};
@@ -144,7 +143,8 @@ impl<P: Platform> Manager<P> {
             }
             Os::Linux => {
                 let class = class_name(&p.slug);
-                self.write_launcher(p, hex, install).map_err(failed)?;
+                // The `.desktop` file carries the coloured icon, so make sure it's there.
+                self.refresh_launchers().map_err(failed)?;
                 Ok(DockLaunch {
                     args: vec![format!("--class={class}").into()],
                     env: vec![(DESKTOP_ENV.into(), format!("{class}.desktop").into())],
@@ -233,74 +233,37 @@ impl<P: Platform> Manager<P> {
         Ok(app)
     }
 
-    /// Linux: `~/.local/share/applications/cpm-<slug>.desktop`, which starts the profile and
-    /// gives its windows the coloured icon.
-    fn write_launcher(&self, p: &Profile, hex: &str, install: &ClaudeInstall) -> Result<()> {
-        let Some(apps) = self.platform.launcher_dir() else {
-            return Ok(());
-        };
-        let dir = self.ensure_icons(p, hex, install)?;
-        let target = Target::Profile(p.clone());
-        let class = class_name(&p.slug);
-        let mut cmd = launch::build(
-            install,
-            Some(&self.data_dir(&target)),
-            self.code_dir(&target).as_deref(),
-        );
-        cmd.args.push(format!("--class={class}").into());
-        cmd.env
-            .push((DESKTOP_ENV.into(), format!("{class}.desktop").into()));
-        let entry = desktop_entry(&p.name, &class, &cmd, &dir.join(PNG));
-        let file = apps.join(format!("{class}.desktop"));
-        if fs::read_to_string(&file).ok().as_deref() != Some(entry.as_str()) {
-            fs::create_dir_all(&apps).at(&apps)?;
-            fs::write(&file, entry).at(&file)?;
-        }
-        Ok(())
+    /// The Dock icon's PNG (Linux `.desktop` files point at it).
+    pub(crate) fn dock_icon_png(&self, slug: &str) -> PathBuf {
+        self.dock_dir(slug).join(PNG)
     }
 
-    /// Brings launchers and copies in line with the profiles and the setting: Linux
-    /// launchers are written or removed, unused macOS copies are deleted. Best effort.
+    /// Makes the Dock icon's PNG if missing or stale.
+    pub(crate) fn ensure_dock_icon(&self, p: &Profile) -> Result<()> {
+        let hex = p
+            .color
+            .as_deref()
+            .and_then(color_hex)
+            .ok_or_else(|| Error::Dock("the profile has no colour".into()))?;
+        let install = self.require_install()?;
+        self.ensure_icons(p, hex, &install).map(|_| ())
+    }
+
+    /// Deletes macOS copies and icons that are no longer used: the setting is off, or the
+    /// profile has no colour. Copies of running profiles are kept until they quit. Best effort.
     pub fn refresh_dock(&self) -> Result<()> {
         let reg = self.registry()?;
         let instances = self.instances_with(&reg);
-        let install = self.install();
-        let launchers = self.platform.launcher_dir();
         for p in &reg.profiles {
-            let hex = self.dock_profile(p)?;
+            if self.dock_profile(p)?.is_some() {
+                continue;
+            }
             let running = instances.iter().any(|i| {
                 i.owner == Owner::Profile(p.slug.clone()) || i.app.as_ref() == Some(&p.slug)
             });
-            match (hex, &install) {
-                (Some(hex), Some(install)) if self.platform.os() == Os::Linux => {
-                    self.write_launcher(p, hex, install)?;
-                }
-                (Some(_), _) => {}
-                (None, _) => {
-                    if let Some(apps) = &launchers {
-                        let _ =
-                            fs::remove_file(apps.join(format!("{}.desktop", class_name(&p.slug))));
-                    }
-                    let dir = self.dock_dir(&p.slug);
-                    if !running && dir.exists() {
-                        fs::remove_dir_all(&dir).at(&dir)?;
-                    }
-                }
-            }
-        }
-        // Launchers of deleted profiles.
-        if let Some(apps) = &launchers {
-            for entry in fs::read_dir(apps).into_iter().flatten().flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let Some(slug) = name
-                    .strip_prefix("cpm-")
-                    .and_then(|n| n.strip_suffix(".desktop"))
-                else {
-                    continue;
-                };
-                if !reg.profiles.iter().any(|p| p.slug == slug) {
-                    let _ = fs::remove_file(entry.path());
-                }
+            let dir = self.dock_dir(&p.slug);
+            if !running && dir.exists() {
+                fs::remove_dir_all(&dir).at(&dir)?;
             }
         }
         Ok(())
@@ -398,7 +361,7 @@ fn plist_string(xml: &str, key: &str) -> Option<String> {
 }
 
 /// Claude's own icon file for an install, if one can be found.
-fn icon_source(install: &ClaudeInstall) -> Option<PathBuf> {
+pub(crate) fn icon_source(install: &ClaudeInstall) -> Option<PathBuf> {
     let candidates: Vec<PathBuf> = match install.kind {
         InstallKind::MacBundle => {
             let res = install.path.join("Contents/Resources");
@@ -435,7 +398,8 @@ fn icon_source(install: &ClaudeInstall) -> Option<PathBuf> {
 }
 
 /// A freedesktop.org `.desktop` entry that runs `cmd` (with its environment through `env`).
-pub fn desktop_entry(name: &str, class: &str, cmd: &LaunchCommand, icon: &Path) -> String {
+/// `class` is the window class of coloured Dock icons, so docks match windows to the entry.
+pub fn desktop_entry(name: &str, class: Option<&str>, cmd: &LaunchCommand, icon: &Path) -> String {
     let mut exec: Vec<String> = Vec::new();
     if !cmd.env.is_empty() {
         exec.push("env".into());
@@ -446,9 +410,12 @@ pub fn desktop_entry(name: &str, class: &str, cmd: &LaunchCommand, icon: &Path) 
     exec.push(desktop_quote(&cmd.program.to_string_lossy()));
     exec.extend(cmd.args.iter().map(|a| desktop_quote(&a.to_string_lossy())));
     let one_line = |s: &str| s.replace(['\n', '\r'], " ");
+    let class = class
+        .map(|c| format!("StartupWMClass={c}\n"))
+        .unwrap_or_default();
     format!(
         "[Desktop Entry]\nType=Application\nName=Claude ({})\nComment=Claude Desktop with the {} profile\n\
-         Exec={}\nIcon={}\nStartupWMClass={class}\nTerminal=false\nCategories=Office;Utility;\n",
+         Exec={}\nIcon={}\n{class}Terminal=false\nCategories=Office;Utility;\n",
         one_line(name),
         one_line(name),
         exec.join(" "),
@@ -509,7 +476,7 @@ mod tests {
             env: vec![("CLAUDE_CONFIG_DIR".into(), "/home/me/My $dir/100%".into())],
             wait: false,
         };
-        let e = desktop_entry("Work", "cpm-work", &cmd, Path::new("/i/icon.png"));
+        let e = desktop_entry("Work", Some("cpm-work"), &cmd, Path::new("/i/icon.png"));
         assert!(e.contains(
             "Exec=env \"CLAUDE_CONFIG_DIR=/home/me/My \\\\$dir/100%%\" /usr/bin/claude-desktop \
              --user-data-dir=/home/me/.config/Claude-work --class=cpm-work\n"

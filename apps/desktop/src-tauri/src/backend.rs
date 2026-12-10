@@ -80,6 +80,27 @@ const DOCK_INFO: &str =
     and its own entry in your app menu. Open profiles change the next time they open. \
     Claude itself is not changed.";
 
+#[cfg(target_os = "macos")]
+const LAUNCHERS: (&str, &str) = (
+    "Spotlight",
+    "Adds a \u{201c}Claude (Work)\u{201d} app for each profile to a Claude Profile Manager folder \
+    in your Applications folder, so you can open a profile straight from Spotlight. It opens \
+    the profile the same way this app does. Claude itself is not changed.",
+);
+#[cfg(windows)]
+const LAUNCHERS: (&str, &str) = (
+    "the Start menu",
+    "Adds a \u{201c}Claude (Work)\u{201d} shortcut for each profile to a Claude Profile Manager \
+    folder in the Start menu. It opens the profile the same way this app does. Claude itself \
+    is not changed.",
+);
+#[cfg(all(unix, not(target_os = "macos")))]
+const LAUNCHERS: (&str, &str) = (
+    "your app menu",
+    "Adds a \u{201c}Claude (Work)\u{201d} entry for each profile to your app menu. It opens the \
+    profile the same way this app does. Claude itself is not changed.",
+);
+
 /// Settings the desktop app shows.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Settings {
@@ -98,6 +119,11 @@ pub struct Settings {
     pub dock_place: String,
     /// What turning them on does on this OS.
     pub dock_info: String,
+    /// Each profile gets a "Claude (Name)" launcher where the OS lists apps.
+    pub launchers: bool,
+    /// Where they show: "Spotlight", "the Start menu" or "your app menu".
+    pub launchers_place: String,
+    pub launchers_info: String,
 }
 
 impl<P: Platform> Backend<P> {
@@ -193,6 +219,9 @@ impl<P: Platform> Backend<P> {
             }
             .to_string(),
             dock_info: DOCK_INFO.to_string(),
+            launchers: cfg.launchers(),
+            launchers_place: LAUNCHERS.0.to_string(),
+            launchers_info: LAUNCHERS.1.to_string(),
         })
     }
 
@@ -200,7 +229,16 @@ impl<P: Platform> Backend<P> {
         self.m
             .set_config(key, Some(if on { "on" } else { "off" }))
             .map_err(e)?;
+        if key == "launchers" {
+            // Setting the config hides errors writing them.
+            self.m.refresh_launchers().map_err(e)?;
+        }
         self.settings()
+    }
+
+    /// Points the launchers at this app wherever it is now, in case it was moved.
+    pub fn refresh_launchers(&self) {
+        let _ = self.m.refresh_launchers();
     }
 
     /// Windows: gives running profiles' windows their own taskbar group and coloured icon.

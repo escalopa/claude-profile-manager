@@ -55,7 +55,7 @@ Effort: S (days), M (a week or so), L (more). Fit: how well it matches the rules
 | **Launch at login / open together** | U1, U5 | "Open these profiles when I log in", or a named set ("Work day: Work + Client A") | S–M | Tauri autostart plugin |
 | **MCP setup sync** | U4 | Copy or keep in sync selected MCP servers between profiles (today: one-time copy at creation) | M | Must stay explicit per server, secrets in env blocks need a warning (rule F8) |
 | **Move a Claude Code session to another profile** | U5, U1 | Copy a session transcript from one profile's Code dir to another so `claude --resume` works there | M | Files are local. Desktop chats are server-side and can't be moved |
-| **Deep links / launcher integrations** | U1 | `cpm://open/work`, Raycast/Alfred/PowerToys extension, macOS Shortcuts action | S each | Calls existing `cpm launch` |
+| **Deep links / launcher integrations** | U1 | ✅ Per-profile launchers in Spotlight, the Start menu and app menus (`launchers`). Still open: `cpm://open/work`, Raycast/Alfred/PowerToys extension, macOS Shortcuts action | S each | Calls existing `cpm launch` |
 
 ### Tier 3: later or only on request
 

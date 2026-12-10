@@ -132,7 +132,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Read or change settings (keys: claude-path, window-frames, tray, shortcuts, dock-icons)
+    /// Read or change settings (keys: claude-path, window-frames, tray, shortcuts, dock-icons, launchers)
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -623,13 +623,32 @@ fn config(m: &M, action: ConfigAction) -> Res {
         ConfigAction::Set { key, value } => {
             m.set_config(&key, Some(&value))?;
             println!("{key} = {value}");
+            if key == "launchers" {
+                print_launchers(m)?;
+            }
         }
         ConfigAction::Unset { key } => {
             m.set_config(&key, None)?;
             println!("{key} unset (back to the default).");
+            if key == "launchers" {
+                print_launchers(m)?;
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Shows where the launchers are, and any error writing them (setting the config hides it).
+fn print_launchers(m: &M) -> Result<(), Box<dyn std::error::Error>> {
+    m.refresh_launchers()?;
+    let list = m.launchers()?;
+    if list.is_empty() {
+        println!("No launchers.");
+    }
+    for l in list {
+        println!("{}: {}", l.slug, l.path.display());
+    }
+    Ok(())
 }
 
 /// Passes a child's exit code on, clamped to what a process can return.
