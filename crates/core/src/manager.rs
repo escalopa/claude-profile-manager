@@ -706,7 +706,8 @@ impl<P: Platform> Manager<P> {
     ///
     /// On macOS a second start is never right: Claude keeps no lock there, so it would run a
     /// second copy on the same data folder. If activating by pid is refused, the instance's
-    /// own app is opened instead, which brings that app forward.
+    /// own app is opened instead, which brings that app forward. Only a Claude that doesn't
+    /// run from an app bundle is started again.
     fn bring_forward(&self, instance: &Instance) -> Result<bool> {
         if self.platform.activate(instance.pid)? {
             return Ok(true);
@@ -721,20 +722,17 @@ impl<P: Platform> Manager<P> {
             .find(|p| p.pid == instance.pid)
             .and_then(|p| p.exe)
             .and_then(|exe| bundle_of(&exe));
-        match app {
-            Some(app) => self.platform.spawn(&LaunchCommand {
-                program: "/usr/bin/open".into(),
-                args: vec!["-a".into(), app.into()],
-                env: Vec::new(),
-                wait: true,
-            })?,
-            None => {
-                return Err(Error::Launch(format!(
-                    "Claude is already running (pid {}) but could not be brought to the front",
-                    instance.pid
-                )))
-            }
-        }
+        // An executable outside an app bundle (a custom path) is started directly, as on
+        // other systems.
+        let Some(app) = app else {
+            return Ok(false);
+        };
+        self.platform.spawn(&LaunchCommand {
+            program: "/usr/bin/open".into(),
+            args: vec!["-a".into(), app.into()],
+            env: Vec::new(),
+            wait: true,
+        })?;
         Ok(true)
     }
 
