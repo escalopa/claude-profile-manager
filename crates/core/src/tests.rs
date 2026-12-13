@@ -850,3 +850,164 @@ fn windows_tags_running_coloured_profiles() {
     // No extra arguments on Windows.
     assert_eq!(fake.spawned()[0].args.len(), 1);
 }
+
+// ---- launchers ----------------------------------------------------------------
+
+fn launcher_folder(m: &Manager<FakePlatform>) -> std::path::PathBuf {
+    m.platform()
+        .root()
+        .join("applications")
+        .join(crate::launchers::FOLDER)
+}
+
+#[test]
+fn launchers_are_off_by_default() {
+    let m = mgr();
+    m.platform().set_os(crate::platform::Os::Macos);
+    create(&m, "Work");
+    assert!(!launcher_folder(&m).exists());
+    assert!(m.launchers().unwrap().is_empty());
+}
+
+#[test]
+fn mac_launchers_follow_the_profiles() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Macos);
+    fake.install_mac_bundle("1.0");
+    coloured(&m, "Work", "green");
+    create(&m, "Plain");
+    let folder = launcher_folder(&m);
+    // Another tool's app in the same folder, and one with the same name next to it.
+    let foreign = folder.join("Claude (Other).app/Contents");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("Info.plist"), "<plist/>").unwrap();
+
+    m.set_config("launchers", Some("on")).unwrap();
+    let work = folder.join("Claude (Work).app");
+    let script = fs::read_to_string(work.join("Contents/MacOS/launch")).unwrap();
+    let cpm = fake.root().join("bin").join("cpm");
+    assert!(
+        script.ends_with(&format!("exec '{}' launch 'work'\n", cpm.display())),
+        "{script}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(work.join("Contents/MacOS/launch"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "the script must be executable");
+    }
+    let plist = fs::read_to_string(work.join("Contents/Info.plist")).unwrap();
+    assert!(plist.contains("launcher.work</string>"));
+    assert!(plist.contains("<string>4caf68</string>"));
+    let icns = fs::read(work.join("Contents/Resources/icon.icns")).unwrap();
+    assert_eq!(&icns[..4], b"icns");
+    assert!(folder.join("Claude (Plain).app").is_dir());
+    assert_eq!(m.launchers().unwrap().len(), 2);
+
+    // Renaming moves it, recolouring rewrites it.
+    m.rename("work", "Job").unwrap();
+    assert!(!work.exists());
+    let job = folder.join("Claude (Job).app");
+    assert!(job.is_dir());
+    m.set_color("work", Some("blue")).unwrap();
+    let plist = fs::read_to_string(job.join("Contents/Info.plist")).unwrap();
+    assert!(plist.contains("<string>4a7bd0</string>"));
+
+    // Deleting the profile removes its launcher.
+    m.delete("work", true).unwrap();
+    assert!(!job.exists());
+
+    // Turning them off removes ours only, and keeps the folder for the other app.
+    m.set_config("launchers", Some("off")).unwrap();
+    assert!(!folder.join("Claude (Plain).app").exists());
+    assert!(foreign.is_dir());
+    assert!(m.launchers().unwrap().is_empty());
+}
+
+#[test]
+fn launchers_never_remove_what_they_did_not_write() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Macos);
+    create(&m, "Work");
+    m.set_config("launchers", Some("on")).unwrap();
+    let work = launcher_folder(&m).join("Claude (Work).app");
+    // Something else took its place.
+    fs::remove_dir_all(&work).unwrap();
+    fs::create_dir_all(work.join("Contents")).unwrap();
+    fs::write(work.join("Contents/Info.plist"), "<plist/>").unwrap();
+    m.set_config("launchers", Some("off")).unwrap();
+    assert!(work.join("Contents/Info.plist").is_file());
+}
+
+#[test]
+fn a_rename_that_only_changes_case_keeps_the_launcher() {
+    let m = mgr();
+    m.platform().set_os(crate::platform::Os::Macos);
+    create(&m, "work");
+    m.set_config("launchers", Some("on")).unwrap();
+    m.rename("work", "Work").unwrap();
+    let folder = launcher_folder(&m);
+    let names: Vec<String> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["Claude (Work).app"]);
+}
+
+#[test]
+fn windows_launchers_are_start_menu_shortcuts() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Windows);
+    coloured(&m, "Work", "purple");
+    m.set_config("launchers", Some("on")).unwrap();
+    let lnk = launcher_folder(&m).join("Claude (Work).lnk");
+    let written = fs::read_to_string(&lnk).unwrap();
+    let mut lines = written.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        fake.root().join("bin").join("cpm").display().to_string()
+    );
+    assert_eq!(lines.next().unwrap(), "launch work");
+    let ico = fs::read(lines.next().unwrap()).unwrap();
+    assert_eq!(&ico[..4], [0, 0, 1, 0]);
+    m.set_config("launchers", Some("off")).unwrap();
+    assert!(!lnk.exists());
+    assert!(!launcher_folder(&m).exists(), "the empty folder goes too");
+}
+
+#[test]
+fn linux_launchers_share_the_dock_entry() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Linux);
+    coloured(&m, "Work", "teal");
+    let file = fake.root().join("applications/cpm-work.desktop");
+    m.set_config("launchers", Some("on")).unwrap();
+    // Paths are quoted differently on the Windows test machine, so only the ends are checked.
+    let runs_cpm = |e: &str| e.contains("cpm") && e.contains(" launch work\n");
+    let entry = fs::read_to_string(&file).unwrap();
+    assert!(runs_cpm(&entry), "{entry}");
+    assert!(!entry.contains("StartupWMClass"));
+    assert!(m.home().join("profiles/work/launcher/icon.png").is_file());
+
+    // With coloured Dock icons the same file gets the window class and the Dock icon.
+    m.set_config("dock-icons", Some("on")).unwrap();
+    let entry = fs::read_to_string(&file).unwrap();
+    assert!(runs_cpm(&entry), "{entry}");
+    assert!(entry.contains("StartupWMClass=cpm-work\n"));
+    let dock_icon = m.home().join("profiles/work/dock/icon.png");
+    assert!(dock_icon.is_file());
+
+    // Launchers off: Dock icons alone start Claude directly, as before.
+    m.set_config("launchers", Some("off")).unwrap();
+    let entry = fs::read_to_string(&file).unwrap();
+    assert!(entry.contains("--class=cpm-work"));
+    m.set_config("dock-icons", Some("off")).unwrap();
+    assert!(!file.exists());
+}

@@ -85,14 +85,20 @@ pub struct Config {
     /// means off, because on macOS it runs the profile from a copy of Claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dock_icons: Option<bool>,
+    /// Put a "Claude (Name)" entry for each profile where the OS lists apps: Spotlight on
+    /// macOS, the Start menu on Windows, the app menu on Linux. Unset means off, because it
+    /// adds files outside this tool's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launchers: Option<bool>,
 }
 
 /// The on/off settings: config key, and the value used when unset.
-pub const SWITCHES: [(&str, bool); 4] = [
+pub const SWITCHES: [(&str, bool); 5] = [
     ("window-frames", true),
     ("tray", true),
     ("shortcuts", false),
     ("dock-icons", false),
+    ("launchers", false),
 ];
 
 impl Config {
@@ -112,6 +118,10 @@ impl Config {
         self.dock_icons.unwrap_or(false)
     }
 
+    pub fn launchers(&self) -> bool {
+        self.launchers.unwrap_or(false)
+    }
+
     /// The stored value of an on/off setting (`None` when unset), by config key.
     pub fn switch(&self, key: &str) -> Option<Option<bool>> {
         Some(match key {
@@ -119,6 +129,7 @@ impl Config {
             "tray" => self.tray,
             "shortcuts" => self.shortcuts,
             "dock-icons" => self.dock_icons,
+            "launchers" => self.launchers,
             _ => return None,
         })
     }

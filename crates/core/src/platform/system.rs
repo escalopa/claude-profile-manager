@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 /// Env var overrides, mainly for tests and portable setups.
 pub const ENV_HOME: &str = "CPM_HOME";
 pub const ENV_APP_DATA: &str = "CPM_APP_DATA_DIR";
+pub const ENV_LAUNCHER_DIR: &str = "CPM_LAUNCHER_DIR";
 
 #[derive(Debug, Default)]
 pub struct SystemPlatform;
@@ -130,10 +131,43 @@ impl Platform for SystemPlatform {
         mac::set_file_icon(path, png)
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
     fn launcher_dir(&self) -> Option<PathBuf> {
-        // $XDG_DATA_HOME/applications, normally ~/.local/share/applications.
-        dirs::data_dir().map(|d| d.join("applications"))
+        if let Some(dir) = env_path(ENV_LAUNCHER_DIR) {
+            return Some(dir);
+        }
+        match Os::current() {
+            Os::Macos => dirs::home_dir().map(|h| h.join("Applications")),
+            // %APPDATA%\Microsoft\Windows\Start Menu\Programs
+            Os::Windows => {
+                dirs::data_dir().map(|d| d.join(r"Microsoft\Windows\Start Menu\Programs"))
+            }
+            // $XDG_DATA_HOME/applications, normally ~/.local/share/applications.
+            Os::Linux => dirs::data_dir().map(|d| d.join("applications")),
+        }
+    }
+
+    fn self_exe(&self) -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        // Resolves symlinks such as a Homebrew `bin` link. Windows paths are already final.
+        let exe = if cfg!(windows) {
+            exe
+        } else {
+            std::fs::canonicalize(&exe).unwrap_or(exe)
+        };
+        // macOS runs apps opened straight from a download from a random read-only copy.
+        // A launcher pointing there breaks on the next restart.
+        (!exe.to_string_lossy().contains("/AppTranslocation/")).then_some(exe)
+    }
+
+    #[cfg(windows)]
+    fn create_shortcut(
+        &self,
+        shortcut: &Path,
+        target: &Path,
+        args: &str,
+        icon: &Path,
+    ) -> Result<()> {
+        shortcut::create(shortcut, target, args, icon)
     }
 
     #[cfg(windows)]
@@ -198,6 +232,46 @@ mod mac {
                 .arg(png),
             "setting the Dock icon",
         )
+    }
+}
+
+/// Windows Start menu shortcuts, written by the shell's own COM object through PowerShell so
+/// no COM plumbing lives here. Values go in through environment variables, never quoted into
+/// the script.
+#[cfg(windows)]
+mod shortcut {
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    use crate::error::{Error, Result};
+
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
+        $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:CPM_LNK); \
+        $s.TargetPath = $env:CPM_TARGET; $s.Arguments = $env:CPM_ARGS; \
+        $s.IconLocation = $env:CPM_ICON + ',0'; \
+        $s.WorkingDirectory = [Environment]::GetFolderPath('UserProfile'); $s.Save()";
+
+    pub fn create(lnk: &Path, target: &Path, args: &str, icon: &Path) -> Result<()> {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("CPM_LNK", lnk)
+            .env("CPM_TARGET", target)
+            .env("CPM_ARGS", args)
+            .env("CPM_ICON", icon)
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| Error::Launch(format!("powershell: {e}")))?;
+        if out.status.success() && lnk.is_file() {
+            Ok(())
+        } else {
+            Err(Error::Launch(format!(
+                "creating the Start menu shortcut: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
     }
 }
 

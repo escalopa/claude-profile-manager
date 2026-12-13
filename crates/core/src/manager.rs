@@ -204,12 +204,13 @@ impl<P: Platform> Manager<P> {
             "tray" => cfg.tray = value.map(parse_on_off).transpose()?,
             "shortcuts" => cfg.shortcuts = value.map(parse_on_off).transpose()?,
             "dock-icons" => cfg.dock_icons = value.map(parse_on_off).transpose()?,
+            "launchers" => cfg.launchers = value.map(parse_on_off).transpose()?,
             other => return Err(Error::UnknownConfigKey(other.to_string())),
         }
         self.store.write(CONFIG, &cfg)?;
         drop(_lock);
-        if key == "dock-icons" {
-            let _ = self.refresh_dock();
+        if key == "dock-icons" || key == "launchers" {
+            self.refresh_os();
         }
         Ok(cfg)
     }
@@ -283,7 +284,7 @@ impl<P: Platform> Manager<P> {
         self.platform.detect_claude()
     }
 
-    fn require_install(&self) -> Result<ClaudeInstall> {
+    pub(crate) fn require_install(&self) -> Result<ClaudeInstall> {
         self.install().ok_or(Error::ClaudeNotFound)
     }
 
@@ -401,7 +402,7 @@ impl<P: Platform> Manager<P> {
         reg.profiles.push(profile.clone());
         self.store.write(REGISTRY, &reg)?;
         drop(_lock);
-        let _ = self.refresh_dock();
+        self.refresh_os();
         Ok(profile)
     }
 
@@ -498,7 +499,7 @@ impl<P: Platform> Manager<P> {
         let out = p.clone();
         self.store.write(REGISTRY, &reg)?;
         drop(_lock);
-        let _ = self.refresh_dock();
+        self.refresh_os();
         Ok(out)
     }
 
@@ -537,7 +538,7 @@ impl<P: Platform> Manager<P> {
         self.store.write(REGISTRY, &reg)?;
         drop(_lock);
         // A new colour needs new icons.
-        let _ = self.refresh_dock();
+        self.refresh_os();
         Ok(out)
     }
 
@@ -576,7 +577,7 @@ impl<P: Platform> Manager<P> {
             self.store.write(STATE, &state)?;
         }
         drop(_lock);
-        let _ = self.refresh_dock();
+        self.refresh_os();
         Ok(profile)
     }
 

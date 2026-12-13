@@ -11,6 +11,7 @@ pub mod doctor;
 pub mod error;
 pub mod icon;
 pub mod launch;
+pub mod launchers;
 pub mod manager;
 pub mod model;
 pub mod paths;

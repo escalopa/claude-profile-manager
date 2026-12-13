@@ -163,6 +163,18 @@ Claude is never patched or re-signed. How it works on each system ([details](doc
 - **Linux:** each profile gets an app menu entry with the coloured icon, and its windows are matched to it.
 - **Windows:** while the app runs, each profile's windows get their own taskbar button and the coloured icon.
 
+**Open a profile from Spotlight or the Start menu.** Turn on **Add each profile to Spotlight** in **Settings** (or
+`cpm config set launchers on`) and each profile gets a **Claude (Work)** entry where your system lists apps. Off by
+default because it adds files outside the app's own folder.
+- **macOS:** a small app per profile in `~/Applications/Claude Profile Manager/`, found by Spotlight.
+- **Windows:** a shortcut per profile in the Start menu's **Claude Profile Manager** folder.
+- **Linux:** an entry per profile in your app menu.
+
+An entry runs `launch <profile>` with the program that made it (the desktop app or `cpm`), so the profile opens the
+same way as from the app. If it's already open, its window comes forward. Renaming, recolouring or deleting a profile
+updates its entry. Turning the setting off removes them. Only entries this tool made are ever changed, so launchers
+from other profile tools are left alone.
+
 **Menu bar / system tray.** Every profile is listed with its colour (a filled dot while it runs), one click opens it.
 The menu also has **New profile…**, **Open Claude Profiles** and **Quit**. With it on, closing the window keeps the
 app running in the menu bar, so shortcuts and frames keep working. Turn it off in **Settings** or with
@@ -181,6 +193,7 @@ cpm config set window-frames off                         # no coloured frames ar
 cpm config set tray off                                  # no menu bar / tray icon, closing the window quits
 cpm config set shortcuts on                              # global shortcuts for profiles 1 to 9
 cpm config set dock-icons on                             # each profile's colour in its Dock / taskbar icon
+cpm config set launchers on                              # each profile in Spotlight / the Start menu / app menu
 cpm color work blue
 cpm note work "me@company.com"                          # your own label, shown in the list (cpm never reads the email)
 cpm create "Client" --copy-mcp-from default             # copy MCP servers once
