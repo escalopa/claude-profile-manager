@@ -159,6 +159,16 @@ impl Platform for SystemPlatform {
         (!exe.to_string_lossy().contains("/AppTranslocation/")).then_some(exe)
     }
 
+    #[cfg(target_os = "macos")]
+    fn activate(&self, pid: u32) -> Result<bool> {
+        mac::activate(pid)
+    }
+
+    #[cfg(windows)]
+    fn activate(&self, pid: u32) -> Result<bool> {
+        Ok(win::activate(pid))
+    }
+
     #[cfg(windows)]
     fn create_shortcut(
         &self,
@@ -215,6 +225,22 @@ mod mac {
             std::fs::remove_dir_all(dst).at(dst)?;
         }
         std::fs::rename(&tmp, dst).at(dst)
+    }
+
+    /// Unhides the process and brings all its windows to the front, through
+    /// NSRunningApplication. Prints `true` when macOS accepted it.
+    pub fn activate(pid: u32) -> Result<bool> {
+        const SCRIPT: &str = "function run(a) { ObjC.import('AppKit'); \
+            var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(a[0])); \
+            if (app.isNil()) { return false; } app.unhide; \
+            return app.activateWithOptions($.NSApplicationActivateAllWindows); }";
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", SCRIPT])
+            .arg(pid.to_string())
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| Error::Launch(format!("bringing Claude to the front: {e}")))?;
+        Ok(out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "true")
     }
 
     /// NSWorkspace.setIcon writes the icon into the bundle folder's `Icon\r` file, which
@@ -349,6 +375,9 @@ mod win {
 
     #[link(name = "user32")]
     extern "system" {
+        fn IsIconic(hwnd: Hwnd) -> i32;
+        fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
         fn EnumWindows(cb: unsafe extern "system" fn(Hwnd, isize) -> i32, lp: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: Hwnd) -> i32;
@@ -404,6 +433,24 @@ mod win {
         // SAFETY: the callback only runs during this call and gets a pointer to `found`.
         unsafe { EnumWindows(collect, &mut found as *mut _ as isize) };
         found.1
+    }
+
+    /// Restores and brings forward the process's top-level windows. Windows may only flash
+    /// the taskbar button when another app has the keyboard; that still counts as done.
+    pub fn activate(pid: u32) -> bool {
+        const SW_RESTORE: i32 = 9;
+        let windows = windows_of(pid);
+        for &hwnd in windows.iter().rev() {
+            // SAFETY: Win32 calls on a window handle we just enumerated; one that closed in
+            // between makes them fail harmlessly.
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+        }
+        !windows.is_empty()
     }
 
     /// Sets string and bool properties on one window's property store.

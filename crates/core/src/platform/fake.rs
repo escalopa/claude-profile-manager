@@ -27,6 +27,10 @@ struct Inner {
     /// (bundle, png) pairs passed to `set_file_icon`.
     icons: Vec<(PathBuf, PathBuf)>,
     clones: Vec<PathBuf>,
+    /// Pids passed to `activate`.
+    activated: Vec<u32>,
+    /// Whether `activate` succeeds, like macOS and Windows. Off: like Linux.
+    can_activate: bool,
     tagged: Vec<(u32, WindowTag)>,
 }
 
@@ -66,6 +70,15 @@ impl FakePlatform {
     }
 
     /// Bundles cloned, in order.
+    /// Makes `activate` work (macOS, Windows) or not (Linux, or a refusal).
+    pub fn set_can_activate(&self, on: bool) {
+        self.inner.lock().unwrap().can_activate = on;
+    }
+
+    pub fn activated(&self) -> Vec<u32> {
+        self.inner.lock().unwrap().activated.clone()
+    }
+
     pub fn clones(&self) -> Vec<PathBuf> {
         self.inner.lock().unwrap().clones.clone()
     }
@@ -211,6 +224,12 @@ impl Platform for FakePlatform {
         let dir = data_dir_arg(&cmd.args);
         let mut i = self.inner.lock().unwrap();
         i.spawned.push(cmd.clone());
+        // `open -a` without `-n` only brings a running copy of that app forward.
+        let via_open = opened_bundle(&cmd.args).is_some();
+        let new_instance = cmd.args.iter().any(|a| a == "-n");
+        if via_open && !new_instance && i.procs.iter().any(|p| p.exe.as_ref() == Some(&exe)) {
+            return Ok(());
+        }
         // Like Electron's single-instance lock: one process per data dir, whichever
         // bundle it runs from.
         let running = i.procs.iter().any(|p| {
@@ -300,6 +319,12 @@ impl Platform for FakePlatform {
         )
         .unwrap();
         Ok(())
+    }
+
+    fn activate(&self, pid: u32) -> Result<bool> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.activated.push(pid);
+        Ok(inner.can_activate && inner.procs.iter().any(|p| p.pid == pid))
     }
 
     fn tag_windows(&self, pid: u32, tag: &WindowTag) -> Result<()> {

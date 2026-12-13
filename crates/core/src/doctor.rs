@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::error::Result;
 use crate::manager::{Confidence, Manager};
 use crate::platform::{InstallKind, Platform};
+use crate::process::Owner;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -107,6 +108,32 @@ pub fn run<P: Platform>(m: &Manager<P>) -> Result<Vec<Check>> {
                 ),
             ));
         }
+    }
+
+    // Older versions started a second copy when an open profile was opened again (macOS).
+    let mut copies: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    for i in m.instances()? {
+        let name = match &i.owner {
+            Owner::Default => "Default".to_string(),
+            Owner::Profile(slug) => m
+                .resolve(slug)
+                .map(|t| t.display_name().to_string())
+                .unwrap_or_else(|_| slug.clone()),
+            Owner::Unmanaged(_) => continue,
+        };
+        copies.entry(name).or_default().push(i.pid);
+    }
+    for (name, pids) in copies.iter().filter(|(_, p)| p.len() > 1) {
+        let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+        out.push(check(
+            Level::Warn,
+            format!("Profile '{name}' is open more than once"),
+            format!(
+                "{} copies of Claude use its data folder (pids {}), which can damage it. Quit them all, then open it again.",
+                pids.len(),
+                pids.join(", ")
+            ),
+        ));
     }
 
     let status = m.status()?;

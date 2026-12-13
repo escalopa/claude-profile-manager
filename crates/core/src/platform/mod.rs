@@ -204,6 +204,12 @@ pub trait Platform: Send + Sync {
         Err(crate::error::Error::Unsupported("Start menu shortcuts"))
     }
 
+    /// Brings a running Claude's windows to the front. `Ok(false)` when this OS can't, or
+    /// didn't: the caller then falls back to launching it again.
+    fn activate(&self, _pid: u32) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Gives the windows of a process their own taskbar group and icon (Windows).
     fn tag_windows(&self, _pid: u32, _tag: &WindowTag) -> Result<()> {
         Ok(())
