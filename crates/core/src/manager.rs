@@ -15,7 +15,7 @@ use crate::model::{
     color_hex, validate_color, Config, LaunchRecord, Profile, Registry, State, Target, DEFAULT_SLUG,
 };
 use crate::paths;
-use crate::platform::{ClaudeInstall, Platform};
+use crate::platform::{ClaudeInstall, LaunchCommand, Os, Platform};
 use crate::process::{self, Instance, Owner, REOPENED_AFTER_UPDATE};
 use crate::slug;
 use crate::store::Store;
@@ -658,7 +658,13 @@ impl<P: Platform> Manager<P> {
     pub fn launch_target(&self, target: &Target) -> Result<LaunchOutcome> {
         let install = self.require_install()?;
         let owner = owner_of(target);
-        let was_running = self.instances()?.iter().any(|i| i.owner == owner);
+        let running = self.instances()?.into_iter().find(|i| i.owner == owner);
+        if let Some(i) = &running {
+            if self.bring_forward(i)? {
+                return Ok(LaunchOutcome::Focused);
+            }
+        }
+        let was_running = running.is_some();
         let data_dir = self.data_dir(target);
         let code_dir = self.code_dir(target);
         if let Target::Profile(_) = target {
@@ -693,6 +699,43 @@ impl<P: Platform> Manager<P> {
         } else {
             LaunchOutcome::Started
         })
+    }
+
+    /// Brings a running instance to the front without starting Claude again. `false` means
+    /// launching again is the way to do it (Claude forwards a second start to the first).
+    ///
+    /// On macOS a second start is never right: Claude keeps no lock there, so it would run a
+    /// second copy on the same data folder. If activating by pid is refused, the instance's
+    /// own app is opened instead, which brings that app forward.
+    fn bring_forward(&self, instance: &Instance) -> Result<bool> {
+        if self.platform.activate(instance.pid)? {
+            return Ok(true);
+        }
+        if self.platform.os() != Os::Macos {
+            return Ok(false);
+        }
+        let app = self
+            .platform
+            .processes()
+            .into_iter()
+            .find(|p| p.pid == instance.pid)
+            .and_then(|p| p.exe)
+            .and_then(|exe| bundle_of(&exe));
+        match app {
+            Some(app) => self.platform.spawn(&LaunchCommand {
+                program: "/usr/bin/open".into(),
+                args: vec!["-a".into(), app.into()],
+                env: Vec::new(),
+                wait: true,
+            })?,
+            None => {
+                return Err(Error::Launch(format!(
+                    "Claude is already running (pid {}) but could not be brought to the front",
+                    instance.pid
+                )))
+            }
+        }
+        Ok(true)
     }
 
     /// Re-starts an instance that was quit (used after sign-in and by `fix`).
@@ -878,4 +921,11 @@ fn parse_on_off(v: &str) -> Result<bool> {
             expected: "on or off",
         }),
     }
+}
+
+/// The `.app` bundle an executable belongs to (`…/Claude.app/Contents/MacOS/Claude`).
+fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .find(|a| a.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
 }

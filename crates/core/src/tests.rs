@@ -321,11 +321,65 @@ fn launch_passes_data_dir_and_code_dir() {
 
 #[test]
 fn launch_twice_focuses_instead_of_duplicating() {
+    // Linux: no way to raise another app's window, so Claude is started again and its
+    // single-instance lock hands over to the running one.
     let m = mgr();
+    m.platform().set_os(crate::platform::Os::Linux);
     create(&m, "Work");
     m.launch("work").unwrap();
     assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Focused);
     assert_eq!(m.instances().unwrap().len(), 1);
+    assert_eq!(m.platform().spawned().len(), 2);
+}
+
+#[test]
+fn a_running_profile_is_brought_forward_by_its_pid() {
+    for os in [crate::platform::Os::Macos, crate::platform::Os::Windows] {
+        let m = mgr();
+        let fake = m.platform();
+        fake.set_os(os);
+        fake.set_can_activate(true);
+        create(&m, "Work");
+        m.launch("work").unwrap();
+        let pid = m.instances().unwrap()[0].pid;
+        assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Focused);
+        assert_eq!(fake.activated(), [pid]);
+        // Claude is not started again.
+        assert_eq!(fake.spawned().len(), 1, "{os:?}");
+    }
+}
+
+#[test]
+fn mac_never_starts_a_second_copy_when_activation_is_refused() {
+    // macOS Claude keeps no lock on its data folder, so a second start would run two
+    // copies on one folder. Its own app is opened instead, which only brings it forward.
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Macos);
+    let install = fake.install_mac_bundle("1.0");
+    create(&m, "Work");
+    m.launch("work").unwrap();
+    assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Focused);
+    let last = fake.spawned().last().unwrap().clone();
+    let args: Vec<String> = last
+        .args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(args, ["-a".to_string(), install.path.display().to_string()]);
+    assert_eq!(m.instances().unwrap().len(), 1);
+}
+
+#[test]
+fn windows_without_a_window_to_raise_starts_claude_again() {
+    let m = mgr();
+    let fake = m.platform();
+    fake.set_os(crate::platform::Os::Windows);
+    create(&m, "Work");
+    m.launch("work").unwrap();
+    assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Focused);
+    assert_eq!(fake.spawned().len(), 2);
+    assert_eq!(fake.activated().len(), 1);
 }
 
 #[test]
@@ -678,6 +732,7 @@ fn mac_runs_a_coloured_copy_and_refreshes_it_after_updates() {
     let m = mgr();
     let fake = m.platform();
     fake.set_os(crate::platform::Os::Macos);
+    fake.set_can_activate(true);
     let install = fake.install_mac_bundle("1.0");
     m.set_config("dock-icons", Some("on")).unwrap();
     coloured(&m, "Work", "blue");
@@ -695,9 +750,12 @@ fn mac_runs_a_coloured_copy_and_refreshes_it_after_updates() {
     // Can't delete it while its copy runs.
     assert!(matches!(m.delete("work", true), Err(Error::Running(..))));
 
-    // A second launch only brings it forward: no new copy.
+    // A second launch only brings it forward: no new copy, nothing started.
+    let spawned = fake.spawned().len();
     assert_eq!(m.launch("work").unwrap(), LaunchOutcome::Focused);
     assert_eq!(fake.clones().len(), 1);
+    assert_eq!(fake.activated(), [inst[0].pid]);
+    assert_eq!(fake.spawned().len(), spawned);
 
     // Quit, nothing changed: reused as is.
     fake.kill(inst[0].pid);
@@ -1010,4 +1068,20 @@ fn linux_launchers_share_the_dock_entry() {
     assert!(entry.contains("--class=cpm-work"));
     m.set_config("dock-icons", Some("off")).unwrap();
     assert!(!file.exists());
+}
+
+#[test]
+fn doctor_warns_about_a_profile_open_twice() {
+    let m = mgr();
+    create(&m, "Work");
+    let dir = format!("--user-data-dir={}", data_dir(&m, "work").display());
+    m.platform().add_claude(&[&dir]);
+    m.platform().add_claude(&[&dir]);
+    let checks = doctor::run(&m).unwrap();
+    let c = checks
+        .iter()
+        .find(|c| c.title == "Profile 'Work' is open more than once")
+        .expect("warned");
+    assert_eq!(c.level, Level::Warn);
+    assert!(c.detail.starts_with("2 copies"));
 }

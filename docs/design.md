@@ -72,6 +72,13 @@ The core enumerates processes (same user only), matches the Claude executable, a
 
 No lock-file heuristics are needed. On macOS 7.37095 there is no `SingletonLock` in the data dir **[verified]**.
 
+That also means Claude on macOS does **not** hand a second start over to the running one: `open -n` with the
+same `--user-data-dir` runs a second full copy on the same folder **[verified 2026-12-13]**. So opening a profile
+that is already open never starts Claude again on macOS. The running process is brought forward by its pid
+(`NSRunningApplication`), or, if macOS refuses, its own app is opened with `open -a`. Windows raises the
+process's own windows. Linux starts Claude again and relies on its single-instance lock. `cpm doctor` warns
+when a profile is open more than once.
+
 ## 4. Sign-in that lands in the right profile (F3)
 
 The OS routes sign-in links to "the Claude app", not to a profile ([research §4.1](research.md#41-sign-in-links-go-to-the-wrong-instance)). Two mechanisms:
