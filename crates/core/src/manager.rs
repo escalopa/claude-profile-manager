@@ -368,7 +368,12 @@ impl<P: Platform> Manager<P> {
                 slug::validate(s)?;
                 s.clone()
             }
-            None => self.unique_slug(&reg, slug::slugify(name)),
+            // Adopting takes the name's own id, so `--adopt` finds the folder another
+            // tool made for that name instead of stepping around it.
+            None => match slug::slugify(name) {
+                Some(s) if opts.adopt && !reg.profiles.iter().any(|p| p.slug == s) => s,
+                base => self.unique_slug(&reg, base),
+            },
         };
         if reg.profiles.iter().any(|p| p.slug == slug) {
             return Err(Error::SlugTaken(slug));
