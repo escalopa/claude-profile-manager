@@ -126,6 +126,36 @@ fn create_never_reuses_a_foreign_folder() {
 }
 
 #[test]
+fn adopt_without_an_id_uses_the_names_folder() {
+    let m = mgr();
+    let foreign = m.platform().app_data_dir().unwrap().join("Claude-dev");
+    fs::create_dir_all(&foreign).unwrap();
+    fs::write(foreign.join("chat"), "kept").unwrap();
+    let p = m
+        .create(
+            "Dev",
+            CreateOptions {
+                adopt: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(p.slug, "dev");
+    assert_eq!(fs::read_to_string(foreign.join("chat")).unwrap(), "kept");
+    // With no folder to adopt it behaves like a plain create.
+    let q = m
+        .create(
+            "Fresh",
+            CreateOptions {
+                adopt: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(q.slug, "fresh");
+}
+
+#[test]
 fn finds_another_tools_folder_to_adopt() {
     let m = mgr();
     let app_data = m.platform().app_data_dir().unwrap();
